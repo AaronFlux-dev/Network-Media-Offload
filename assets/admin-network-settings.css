@@ -1,0 +1,72 @@
+.nmo-mode-cards {
+    display: flex;
+    gap: 16px;
+    margin: 16px 0;
+    max-width: 900px;
+}
+
+.nmo-mode-card {
+    flex: 1;
+    display: block;
+    border: 1px solid #c3c4c7;
+    border-radius: 4px;
+    padding: 12px 16px;
+    background: #fff;
+    cursor: pointer;
+}
+
+.nmo-mode-card:has(input:checked) {
+    border-color: #2271b1;
+    box-shadow: 0 0 0 1px #2271b1;
+}
+
+.nmo-mode-card input[type="radio"] {
+    margin-right: 8px;
+}
+
+.nmo-mode-card p {
+    margin: 8px 0;
+    color: #50575e;
+}
+
+.nmo-example-path {
+    display: inline-block;
+    font-size: 12px;
+    background: #f0f0f1;
+    padding: 2px 6px;
+    border-radius: 3px;
+}
+
+.nmo-mode-warning {
+    max-width: 900px;
+}
+
+.nmo-mode-panel.is-hidden {
+    display: none;
+}
+
+.nmo-masked-value {
+    display: inline-block;
+    font-family: monospace;
+    background: #f0f0f1;
+    padding: 4px 8px;
+    border-radius: 3px;
+    margin-right: 8px;
+}
+
+.nmo-dedicated-table input {
+    width: 100%;
+}
+
+#nmo-test-connection-result {
+    margin-left: 8px;
+    font-weight: 600;
+}
+
+#nmo-test-connection-result.is-success {
+    color: #00450c;
+}
+
+#nmo-test-connection-result.is-error {
+    color: #8a1f11;
+}

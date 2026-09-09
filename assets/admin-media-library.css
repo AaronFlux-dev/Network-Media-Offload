@@ -1,0 +1,49 @@
+.compat-item tr {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+.compat-item tr .field {
+    padding-top: 4px;
+}
+
+.nmo-status-pill {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 16px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.6;
+    border: solid 1px;
+}
+
+.nmo-status-pill--not-pushed {
+    background: #f0f0f1;
+    color: #50575e;
+}
+
+.nmo-status-pill--queued {
+    background: #e5f1fb;
+    color: #0a4b78;
+}
+
+.nmo-status-pill--pushing {
+    background: #fff5e0;
+    color: #8a5a00;
+}
+
+.nmo-status-pill--offloaded {
+    background: #edfaef;
+    color: #1a7d36;
+}
+
+.nmo-status-pill--offloaded-local-intact {
+    background: #e6f7f7;
+    color: #0d6d6d;
+}
+
+.nmo-status-pill--failed {
+    background: #fceaea;
+    color: #b32d2e;
+}

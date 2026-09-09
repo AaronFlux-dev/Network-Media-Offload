@@ -1,0 +1,209 @@
+# Architecture and Data Model
+
+## 1. Layering
+
+A basic separation so business rules don't end up duplicated between
+the cron processor and the AJAX handler — this is the one
+architectural discipline worth keeping even in a small plugin, because
+it's cheap to keep and expensive to skip:
+
+```text
+WordPress (hooks, admin screens, cron)
+        ↓
+Application services (the actual push/verify/retention logic)
+        ↓
+Infrastructure (DigitalOcean Spaces client, database, queue)
+```
+
+No formal Domain/Application/Infrastructure/WordPress four-folder
+split with pure-PHP isolation rules. That level of ceremony isn't
+worth it for a single-provider, no-REST, no-CLI plugin. Instead:
+
+```text
+network-media-offload/
+├── network-media-offload.php
+├── composer.json
+├── src/
+│   ├── Services/          (the actual use-case logic, one class per action)
+│   ├── Storage/           (DigitalOcean Spaces client wrapper)
+│   ├── Persistence/       (DB access, migrations, repositories)
+│   ├── Queue/             (job table + cron processor)
+│   ├── Admin/             (network settings screen, per-site screen)
+│   └── Support/           (shared helpers, plugin identity)
+├── assets/
+├── tests/
+└── uninstall.php
+```
+
+## 2. The one rule worth keeping from the old architecture
+
+**The exact same Service class does the push, whether it's triggered
+by a new upload, the bulk "push existing media" button, or a retry
+click.** There is no second copy of "how to push a file" hiding in an
+AJAX handler. The AJAX handler and the cron processor both just call
+`PushAttachmentService::push($blog_id, $attachment_id)`.
+
+This isn't extra ceremony — it's what prevents the bulk-push button
+and the automatic-new-upload path from silently behaving differently
+in a way nobody notices until it causes a data problem.
+
+## 3. Database tables
+
+Four tables. Not eight.
+
+### `network_media_network_settings` (one row, network-wide)
+
+Set only by the network (super) admin.
+
+```text
+id
+provider                 (fixed: 'digitalocean_spaces' for now)
+region                   (short code, e.g. 'nyc3' — the API endpoint is
+                          derived from this: 'https://{region}.digitaloceanspaces.com')
+access_key                (encrypted at rest)
+secret_key                 (encrypted at rest)
+bucket_mode                ('shared' | 'dedicated')
+shared_bucket_name         (used when bucket_mode = 'shared')
+shared_prefix_pattern       (default: 'sites/{blog_id}/uploads/{year}/{month}/{filename}')
+dedicated_prefix_pattern    (default: 'uploads/{year}/{month}/{filename}')
+shared_delivery_domain      (nullable; used when bucket_mode = 'shared')
+delete_remote_on_attachment_delete   (bool, default: false)
+updated_at
+```
+
+`delete_remote_on_attachment_delete` controls whether deleting a
+WordPress attachment also deletes its verified files from the bucket.
+Network-wide, not per-site — see `04-UPLOAD-AND-QUEUE-FLOW.md` §6 and
+`05-ADMIN-UI.md` §2 for the behavior and UI.
+
+`shared_delivery_domain` controls what domain public file URLs are
+built from in shared-bucket mode. `null` means "use the DigitalOcean-
+provided domain for this bucket" (computed, not stored). A non-null
+value means a custom domain has been set instead. See
+`03-MULTISITE-AND-STORAGE.md` §5.
+
+### `network_media_site_settings` (one row per site)
+
+```text
+id
+blog_id
+dedicated_bucket_name    (set by network admin, only used in 'dedicated' mode)
+dedicated_delivery_domain (nullable, network admin only, only used in 'dedicated' mode)
+retention_policy         ('keep_permanently' | 'remove_after_verified')
+enabled                  (bool — site admin can pause offloading for their own site)
+updated_at
+```
+
+Unique on `blog_id`.
+
+Who can edit what:
+- `dedicated_bucket_name`, `dedicated_delivery_domain` — network admin
+  only.
+- `retention_policy`, `enabled` — site admin, for their own site.
+
+`dedicated_delivery_domain` is the dedicated-mode equivalent of
+`shared_delivery_domain` above — `null` means "use the DigitalOcean-
+provided domain for this site's bucket."
+
+### `network_media_objects` (one row per attachment, across the whole network)
+
+```text
+id
+blog_id
+attachment_id
+current_revision
+status                   (local_only | queued | pushing | verifying | offloaded | failed | deleted_locally)
+created_at
+updated_at
+offloaded_at
+verified_at
+last_error_code
+last_error_message
+has_local_copy          (nullable bool; only meaningful once status = offloaded — see 07-OPEN-QUESTIONS.md #36)
+```
+
+Unique on `(blog_id, attachment_id)`.
+
+`has_local_copy` is a stored, not live, answer to "does the local
+original still exist" — set for free at push time (retention removed
+it or didn't), corrected by a real `file_exists()` check only when an
+admin views that one attachment individually, and never re-scanned
+for list-view rendering or the status filter. Backing a "Free local
+disk space" button and Bulk Actions entry that retroactively remove
+local copies retention alone can't reach (a policy switch only
+affects pushes from that point on).
+
+### `network_media_object_files` (one row per physical file — original + each derivative)
+
+```text
+id
+media_object_id
+revision
+relative_local_path
+object_key
+file_role                (original | derivative)
+mime_type
+expected_size
+remote_size
+etag
+checksum
+status                   (pending | uploading | verifying | verified | failed | obsolete | missing | deleted)
+verified_at
+created_at
+updated_at
+```
+
+### `network_media_jobs` (queue)
+
+```text
+id
+job_type                 (push_attachment — one job type for v1)
+blog_id
+media_object_id
+revision
+status                   (pending | processing | done | failed)
+attempts
+available_at
+locked_at
+lock_token
+last_error_code
+last_error_message
+created_at
+updated_at
+```
+
+## 3a. Identification outside these tables
+
+Two small additions, neither a new table, that let an attachment and
+its bucket object identify each other without these tables — see
+`07-OPEN-QUESTIONS.md` #34 for why:
+
+- **On the bucket object**: `x-amz-meta-attachment-id` /
+  `x-amz-meta-blog-id`, set on every push from here on. Forward-only,
+  not backfilled onto anything already uploaded.
+- **On the WordPress attachment**: `_network_media_offload_location`
+  postmeta (`OffloadLocationMeta`) — JSON-encoded bucket name/object
+  key/delivery domain for the original file only. Set on every push,
+  and backfilled once for everything already offloaded as of 1.5.0.
+
+## 4. Deliberately not in this data model, and why
+
+- **No separate provider-profile table.** One provider, one credential
+  set, network-wide — `network_media_network_settings` covers it, plus
+  `network_media_site_settings` for per-site bucket name/retention/
+  enabled. Splitting "provider connection" from "site binding" into
+  two tables only earns its keep once there's more than one provider
+  or more than one credential set to reuse across contexts. Neither is
+  true here.
+- **No manifest table.** The "what files should this attachment have"
+  question is answered by reading WordPress's own attachment metadata
+  at push time — no separate stored artifact needed.
+- **No Operation / Operation Target tables.** Bulk progress is
+  computed by counting `network_media_objects` rows by status for the
+  site in question. A formal "operation" abstraction is overkill for
+  one bulk action (push existing media).
+- **One job type, not several.** `push_attachment` does upload +
+  verify as a single job. Splitting "upload" and "verify" into
+  separate job types adds a generality this plugin doesn't need.
+- **No configurable checksum algorithm.** Hardcoded to one algorithm
+  internally. Not user-facing, not a setting.

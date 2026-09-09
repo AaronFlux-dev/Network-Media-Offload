@@ -1,0 +1,14 @@
+.nmo-status-summary {
+    display: flex;
+    gap: 24px;
+    list-style: none;
+    padding: 0;
+    max-width: 900px;
+}
+
+.nmo-status-summary li {
+    background: #fff;
+    border: 1px solid #c3c4c7;
+    border-radius: 4px;
+    padding: 8px 16px;
+}

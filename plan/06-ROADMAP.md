@@ -1,0 +1,139 @@
+# Roadmap
+
+Five phases. Each one produces something you can actually click on and
+see working before moving to the next.
+
+## Phase 1 — Foundation + connection
+
+- Plugin scaffold, Composer autoload, activation/migrations for the
+  four tables.
+- DigitalOcean Spaces client wrapper (connect, put, head, delete).
+- Network Settings screen: credentials form, bucket mode choice
+  (shared vs. dedicated) with at least one real bucket name entered,
+  delivery domain field(s) (defaulted to the DigitalOcean-provided
+  domain, overridable), the "delete from bucket on attachment delete"
+  checkbox (setting only — the hook itself is wired in Phase 2), and
+  **Test Connection**.
+
+Bucket configuration has to exist this early because Test Connection
+and Phase 2's single-file push both need a real bucket to point at —
+it can't wait until Phase 5. Phase 5 is where the *full* per-site
+bucket list gets exercised across many real sites, not where the
+concept is introduced.
+
+Exit condition: a network admin can enter DO Spaces credentials,
+choose a bucket mode, name a real bucket, hit Test Connection, and get
+a real pass/fail against that actual bucket. No media handling yet.
+
+## Phase 2 — One attachment, proven end to end
+
+- `PushAttachmentService`: build the file list for one attachment from
+  WordPress's own metadata, upload original + derivatives, verify
+  each, mark the Media Object offloaded.
+- Manual trigger only (a "Push this file" action on one attachment) —
+  no queue, no cron yet, just prove the core loop is correct and safe.
+- Local retention rule enforced (no deletion before verification).
+- Serving files from the bucket once the local copy is gone: filters
+  on `wp_get_attachment_url()` and the derivative/srcset URL functions
+  so an attachment whose local files were removed under "remove after
+  verified" still displays correctly, computed from the stored object
+  key + delivery domain at render time (`03-MULTISITE-AND-STORAGE.md`
+  §5) — added to Phase 2 because shipping local-file deletion without
+  this would break image display the moment retention removes a file.
+  See `plan/07-OPEN-QUESTIONS.md` #12.
+- `delete_attachment` hook wired to the network setting from Phase 1:
+  respects `delete_remote_on_attachment_delete`, off by default.
+- A **Bulk Actions** entry ("Push to bucket") in the Media Library
+  list table, alongside the per-attachment row action — select several
+  attachments and push them in one request. Still synchronous, still
+  no queue: this loops the same `PushAttachmentService::push()` call
+  over the selected IDs in a single page load, so a very large
+  selection can time out. That's an accepted, explicitly-known limit
+  of Phase 2, not a bug — Phase 3's queue and Phase 4's "push existing
+  media" progress popup are the safe way to push a whole library at
+  once. See `plan/07-OPEN-QUESTIONS.md` #18.
+- **Status display** for the current offload state — plain-language
+  (Not yet pushed / Offloaded / Failed: *reason*), read from the
+  already-existing, already-populated `network_media_objects.status`
+  row. Shown in three places: a column in the Media Library list view,
+  and (via the same underlying WordPress mechanism —
+  `attachment_fields_to_edit`) the Grid view attachment details popup
+  and the single attachment edit screen. Those last two also get the
+  "Push to bucket" button they were missing. This is a display concern
+  over data Phase 2 already produces, not a processing concern — it
+  doesn't need Phase 3's queue to exist first. See
+  `plan/07-OPEN-QUESTIONS.md` #19.
+
+Exit condition: one real attachment on one real site can be pushed,
+verified, and (if retention says so) has its local copy safely
+removed — and still displays correctly on the front end afterward —
+with every safety rule from `02-SAFETY.md` holding.
+
+## Phase 3 — Queue + automatic new uploads
+
+- `network_media_jobs` table, network-wide cron dispatcher, atomic
+  job locking, stale-lock reclaim, stale-job protection.
+- New WordPress uploads automatically enqueue and process in the
+  background.
+- Retries are instant (no backoff delay) up to a configurable attempt
+  limit — decided directly rather than a default, see
+  `plan/07-OPEN-QUESTIONS.md` #21.
+- The status display Phase 2 already built starts reflecting real
+  `queued` / `pushing` states as jobs actually move through the
+  queue, instead of only ever showing the instantaneous end result of
+  a synchronous Phase 2 push. No separate `verifying` state — see
+  `plan/07-OPEN-QUESTIONS.md` #21 for why.
+- A queue-health admin notice for network admins when jobs have been
+  waiting past a threshold without being picked up — WordPress's own
+  cron only fires on a site visit, so this doesn't fix that on a truly
+  quiet network, it just makes sure the condition is never silently
+  invisible. See `plan/07-OPEN-QUESTIONS.md` #22.
+
+Exit condition: uploading a file on any site results in it becoming
+"Offloaded" on its own, survives a cron/worker restart, and a retried
+job never duplicates or corrupts anything.
+
+## Phase 4 — Existing media + per-site UI
+
+- Per-site "Network Media Offload" screen: status summary, retention
+  choice, on/off toggle.
+- "Push existing media" button: confirmation dialog, job creation,
+  AJAX-driven progress popup that survives the popup/tab being closed
+  and resumes on reopen, Stop button that actually cancels remaining
+  work, failed-file retry.
+
+Exit condition: a site admin can see their site's status, choose
+retention, and push their entire existing library with a visible,
+resumable, stoppable progress popup and clear failure recovery.
+
+## Phase 5 — Multisite hardening
+
+- Full per-site bucket list UI exercised across multiple real sites
+  and buckets (both shared and dedicated modes), including at least
+  one delivery-domain override.
+- Full self-explanatory pass on every screen/tooltip.
+- Secret handling review (nothing in logs, masked after save).
+- Failure-path testing, at minimum:
+  - Provider connection failure / 5xx during upload.
+  - Upload timeout.
+  - Authentication failure (bad/revoked credentials mid-operation).
+  - File missing from the bucket after an upload reported success.
+  - Checksum mismatch on verification.
+  - Worker/cron crash mid-upload, and mid-verification.
+  - The same job run twice (duplicate execution).
+  - An attachment changed while its job was still pending (stale
+    revision).
+  - Remote object collision (bucket path already claimed by something
+    else).
+  - Local file deletion failing after verification succeeded.
+
+Exit condition: both bucket modes work correctly across multiple
+sites, and the plugin survives every scenario in that failure-path
+list without violating any rule in `02-SAFETY.md`.
+
+## What's still deliberately not in this roadmap
+
+Migration between buckets, reconciliation, restoration, private/signed
+media, WP-CLI, REST API. If any of these become necessary later,
+they're additive — nothing in this plan needs to be redesigned to add
+them.

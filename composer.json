@@ -1,0 +1,27 @@
+{
+    "name": "network-media-offload/network-media-offload",
+    "description": "Pushes WordPress Media Library files to DigitalOcean Spaces, safely, across a WordPress Multisite network.",
+    "type": "wordpress-plugin",
+    "license": "GPL-2.0-or-later",
+    "require": {
+        "php": ">=8.1",
+        "aws/aws-sdk-php": "^3.300"
+    },
+    "require-dev": {
+        "yoast/phpunit-polyfills": "^2.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "NetworkMediaOffload\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "NetworkMediaOffload\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable"
+}

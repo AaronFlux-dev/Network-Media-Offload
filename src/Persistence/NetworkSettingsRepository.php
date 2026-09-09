@@ -1,0 +1,97 @@
+<?php
+
+declare(strict_types=1);
+
+namespace NetworkMediaOffload\Persistence;
+
+use NetworkMediaOffload\Support\Secrets;
+
+if (! defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * Reads/writes the single network_media_network_settings row.
+ * Encrypts access_key/secret_key on write, decrypts on read — callers
+ * (the settings screen, the Test Connection service) never touch
+ * Secrets directly.
+ */
+final class NetworkSettingsRepository
+{
+    use RepositoryWrites;
+
+    public function get(): NetworkSettings
+    {
+        global $wpdb;
+
+        $row = $wpdb->get_row('SELECT * FROM ' . Tables::networkSettings() . ' LIMIT 1', ARRAY_A);
+
+        if ($row === null) {
+            return new NetworkSettings();
+        }
+
+        return new NetworkSettings(
+            region: (string) $row['region'],
+            accessKey: $this->decryptOrEmpty((string) ($row['access_key'] ?? '')),
+            secretKey: $this->decryptOrEmpty((string) ($row['secret_key'] ?? '')),
+            bucketMode: (string) $row['bucket_mode'],
+            sharedBucketName: (string) $row['shared_bucket_name'],
+            sharedPrefixPattern: (string) $row['shared_prefix_pattern'],
+            dedicatedPrefixPattern: (string) $row['dedicated_prefix_pattern'],
+            sharedDeliveryDomain: $row['shared_delivery_domain'] !== null ? (string) $row['shared_delivery_domain'] : null,
+            deleteRemoteOnAttachmentDelete: (bool) $row['delete_remote_on_attachment_delete'],
+            removeDataOnUninstall: (bool) $row['remove_data_on_uninstall'],
+            updatedAt: $row['updated_at'] !== null ? (string) $row['updated_at'] : null
+        );
+    }
+
+    /**
+     * $newAccessKey/$newSecretKey are null when the admin left the
+     * (masked) credential field untouched — meaning "keep whatever is
+     * already stored," not "clear it."
+     */
+    public function save(
+        string $region,
+        ?string $newAccessKey,
+        ?string $newSecretKey,
+        string $bucketMode,
+        string $sharedBucketName,
+        ?string $sharedDeliveryDomain,
+        bool $deleteRemoteOnAttachmentDelete,
+        bool $removeDataOnUninstall
+    ): void {
+        $current = $this->get();
+
+        $data = [
+            'singleton' => 1,
+            'provider' => 'digitalocean_spaces',
+            'region' => $region,
+            'access_key' => Secrets::encrypt($newAccessKey ?? $current->accessKey),
+            'secret_key' => Secrets::encrypt($newSecretKey ?? $current->secretKey),
+            'bucket_mode' => $bucketMode,
+            'shared_bucket_name' => $sharedBucketName,
+            'shared_delivery_domain' => $sharedDeliveryDomain,
+            'delete_remote_on_attachment_delete' => $deleteRemoteOnAttachmentDelete ? 1 : 0,
+            'remove_data_on_uninstall' => $removeDataOnUninstall ? 1 : 0,
+            'updated_at' => current_time('mysql'),
+        ];
+
+        $formats = ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s'];
+
+        // `singleton` is always `1`, backed by a real `UNIQUE KEY`
+        // (added in DB version 1.7.0), so a concurrent second save()
+        // collides on that constraint and updates instead of creating
+        // a second row — replacing the previous SELECT-then-insert-
+        // or-update race. See plan/07-OPEN-QUESTIONS.md #38.
+        $this->upsertOnUniqueKey(Tables::networkSettings(), $data, $formats);
+    }
+
+    private function decryptOrEmpty(string $encrypted): string
+    {
+        if ($encrypted === '' || ! Secrets::isAvailable()) {
+            return '';
+        }
+
+        return Secrets::decrypt($encrypted) ?? '';
+    }
+}

@@ -1,0 +1,100 @@
+<?php
+
+declare(strict_types=1);
+
+namespace NetworkMediaOffload\Support;
+
+if (! defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * The real file list for one attachment: the original plus every
+ * distinct derivative that actually exists on disk. Read entirely from
+ * WordPress's own attachment metadata at call time — no manifest
+ * table, per plan/01-ARCHITECTURE-AND-DATA.md §4.
+ */
+final class AttachmentFiles
+{
+    /**
+     * A cheap existence check for just the original file — used
+     * anywhere that only needs to know "is there still a local copy,"
+     * not the full derivative listing `forAttachment()` computes (that
+     * one also reads attachment metadata and stats every registered
+     * size; this one is a single `file_exists()` call).
+     */
+    public static function originalExists(int $attachmentId): bool
+    {
+        $relativeOriginal = AttachmentRelativePath::original($attachmentId);
+
+        if ($relativeOriginal === null) {
+            return false;
+        }
+
+        $absoluteOriginal = trailingslashit(wp_get_upload_dir()['basedir']) . $relativeOriginal;
+
+        return file_exists($absoluteOriginal);
+    }
+
+    /**
+     * @return array<int, array{relativeLocalPath: string, absoluteLocalPath: string, fileRole: string, mimeType: string, size: int}>
+     */
+    public static function forAttachment(int $attachmentId): array
+    {
+        $relativeOriginal = AttachmentRelativePath::original($attachmentId);
+        $basedir = trailingslashit(wp_get_upload_dir()['basedir']);
+        $absoluteOriginal = $relativeOriginal !== null ? $basedir . $relativeOriginal : null;
+
+        if ($relativeOriginal === null || $absoluteOriginal === null || ! file_exists($absoluteOriginal)) {
+            return [];
+        }
+
+        $files = [
+            $relativeOriginal => [
+                'relativeLocalPath' => $relativeOriginal,
+                'absoluteLocalPath' => $absoluteOriginal,
+                'fileRole' => 'original',
+                'mimeType' => get_post_mime_type($attachmentId) ?: 'application/octet-stream',
+                'size' => filesize($absoluteOriginal),
+            ],
+        ];
+
+        $relativeDir = dirname($relativeOriginal);
+        $relativeDir = ($relativeDir === '.' || $relativeDir === '') ? '' : trailingslashit($relativeDir);
+
+        $metadata = wp_get_attachment_metadata($attachmentId);
+        $sizes = is_array($metadata) && isset($metadata['sizes']) && is_array($metadata['sizes']) ? $metadata['sizes'] : [];
+
+        foreach ($sizes as $size) {
+            if (! isset($size['file'])) {
+                continue;
+            }
+
+            $relativeDerivative = $relativeDir . $size['file'];
+
+            // Dedupe: multiple registered sizes can produce identical
+            // output (same crop/dimensions collapsing to one file) —
+            // one physical file gets one row, per
+            // plan/01-ARCHITECTURE-AND-DATA.md §3.
+            if (isset($files[$relativeDerivative])) {
+                continue;
+            }
+
+            $absoluteDerivative = $basedir . $relativeDerivative;
+
+            if (! file_exists($absoluteDerivative)) {
+                continue;
+            }
+
+            $files[$relativeDerivative] = [
+                'relativeLocalPath' => $relativeDerivative,
+                'absoluteLocalPath' => $absoluteDerivative,
+                'fileRole' => 'derivative',
+                'mimeType' => (string) ($size['mime-type'] ?? wp_check_filetype($size['file'])['type'] ?? 'application/octet-stream'),
+                'size' => filesize($absoluteDerivative),
+            ];
+        }
+
+        return array_values($files);
+    }
+}

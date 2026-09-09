@@ -1,0 +1,1104 @@
+# Open Questions
+
+## Resolved
+
+**1. Deleting an attachment with a verified remote copy.** Decided:
+this is a network setting (`delete_remote_on_attachment_delete`),
+default off. Off means the bucket file is orphaned with no built-in
+cleanup tool in v1; on means it's deleted in the same action, with a
+one-time confirmation dialog when the setting is turned on. See
+`04-UPLOAD-AND-QUEUE-FLOW.md` §6, `05-ADMIN-UI.md` §2.
+
+**2. Credentials vs. buckets.** Decided: one DigitalOcean account, one
+credential set network-wide. Shared mode = one bucket, per-site
+folders. Dedicated mode = one bucket per site, same account. See
+`03-MULTISITE-AND-STORAGE.md`.
+
+**3. Site admin pause toggle.** Confirmed — kept, per-site, as
+described in `03-MULTISITE-AND-STORAGE.md` and `05-ADMIN-UI.md`.
+
+**4. Per-site menu naming.** Decided: "Network Media Offload," used
+consistently for both the network-level and per-site screens.
+
+**5. Background processing model.** Decided: AJAX-driven for the
+"push existing media" flow, not left to wait on cron ticks — but it
+must survive the progress popup or browser tab being closed, resuming
+automatically on reopen rather than losing progress. Only an explicit
+Stop button actually cancels remaining work. This is implemented by
+keeping the underlying job queue and network-wide cron dispatcher as
+the persistence layer (so work keeps moving even with nothing
+watching), while the AJAX loop is just the fast, interactive way to
+drive that same queue when the popup is open. Full behavior in
+`04-UPLOAD-AND-QUEUE-FLOW.md` §3.
+
+**6. Delivery domain.** Added: defaults to the DigitalOcean-provided
+domain for each bucket, overridable to a custom domain later per
+bucket (shared or per-site in dedicated mode), with no effect on
+already-offloaded files since URLs are computed at render time, not
+stored. See `03-MULTISITE-AND-STORAGE.md` §5.
+
+**7. S3-compatible client library for DigitalOcean Spaces.** Decided:
+`aws/aws-sdk-php` (official AWS SDK, used against DO Spaces via
+endpoint override). Handles SigV4 signing, multipart uploads, and
+retries instead of the plugin owning that code. Used by
+`Storage\SpacesClient` from Phase 1 onward.
+
+**8. Encryption approach for stored credentials (Safety Rule #9).**
+Decided: a dedicated random key, generated once via `random_bytes()`
+and stored as a network option, used with PHP's built-in `sodium`
+extension (`sodium_crypto_secretbox`) — not derived from `wp_salt()`,
+so decryption keeps working even if WordPress salts are rotated or the
+site is migrated without carrying `wp-config.php` over. After initial
+save, the settings screen shows only a masked value (e.g.
+`••••ab12`) with a "Replace" action — the plaintext value is never
+redisplayed. This was raised explicitly as a possible rule-9 exception
+during Phase 1 planning and confirmed as **not** an exception — rule 9
+stands as written.
+
+**10. Which bucket "Test Connection" checks in dedicated mode.**
+Decided (reasonable default, not asked): dedicated mode can have many
+sites, each with its own bucket, but 05-ADMIN-UI.md §2 describes one
+Test Connection button tied to the credentials form, not a per-site
+test. `TestConnectionService` tests against whichever site's bucket
+name was entered first in the per-site list, and its result message
+says which bucket it tested. Revisit if Phase 5's multi-site hardening
+shows this default is confusing in practice.
+
+Revisited in Phase 5 with two real dedicated buckets configured on two
+different sites: the result message correctly named the actual bucket
+it tested ("godittodirect") rather than leaving it ambiguous — not
+confusing in practice. No change made.
+
+**11. Separate "endpoint" field, alongside "region."** Removed during
+Phase 1 build after review of the actual rendered settings screen
+showed the failure mode directly: endpoint and region are two ways of
+saying the same thing for DigitalOcean Spaces
+(`https://{region}.digitaloceanspaces.com`), so having both as
+independent fields let them silently disagree (endpoint pointing at
+one region, the region field showing another). `endpoint` is no longer
+a stored setting — only `region` is captured, and the endpoint is
+computed from it wherever the SDK needs one. Plan amendment requested
+directly, not a default call — see `01-ARCHITECTURE-AND-DATA.md` §3
+and `05-ADMIN-UI.md` §2.
+
+**12. Serving files from the bucket once local copies are removed.**
+Real gap found while scoping Phase 2: the roadmap's Phase 2 exit
+condition has retention removing local files once verified, but no
+phase rewrote WordPress's own attachment URLs to serve from the bucket
+afterward — shipping the deletion half without the serving half would
+break image display the instant retention removed a file. Decided:
+Phase 2 builds both together (deletion mechanic + `wp_get_attachment_url`
+and derivative/srcset URL filters), rather than shipping one without
+the other. See `06-ROADMAP.md` Phase 2.
+
+**13. Year/month in the object key when WordPress isn't organizing
+uploads into month/year folders.** The object key pattern
+(`03-MULTISITE-AND-STORAGE.md` §4) assumes `{year}/{month}` are always
+available, but that's only true when WordPress's own "organize uploads
+into month- and year-based folders" setting is on — the plugin doesn't
+control that setting. Decided (default): derive `{year}`/`{month}`
+from the attachment's `post_date` always, not by parsing WordPress's
+actual file path. Keeps the bucket's own organization consistent
+regardless of the site's local uploads setting.
+
+**14. Checksum algorithm (Safety Rule #9/§3's "hardcoded, not
+user-facing").** Decided (default): MD5. DigitalOcean Spaces (like S3)
+returns an ETag equal to the MD5 hex digest for a single-part upload,
+so comparing the local file's MD5 against the returned ETag verifies
+content, not just presence/size, without any extra round-trip.
+
+**15. Where the manual "Push this file" trigger lives.** The roadmap
+says "a 'Push this file' action on one attachment" without specifying
+where. Decided (default): a row action in the Media Library list
+table (plain-language link, e.g. "Push to bucket"), since Phase 2 has
+no status-badge UI yet (that's Phase 3) and this is meant to be a
+minimal, temporary trigger to prove the core loop — not the real UI.
+
+**16. How much of "serving from the bucket" Phase 2 actually covers.**
+Decided (default, scoped narrow on purpose): `wp_get_attachment_url`
+(the original/full URL) and `image_downsize` for the requested size
+being `'full'` or a named registered size (e.g. `thumbnail`,
+`medium`). Arbitrary `[width, height]` size requests and
+`wp_calculate_image_srcset` (responsive `srcset`/`sizes` attributes)
+are **not** covered yet — those fall through to WordPress's normal
+(pre-Phase-2) behavior, same as before this existed, not a regression.
+Full responsive-image coverage is deferred to when Phase 3's fuller
+Media Library UI work is being built anyway.
+
+**17. Object ACL on upload.** Found during real end-to-end testing
+against a live DigitalOcean Spaces bucket (not caught by any check
+against the S3 API itself, only by an actual unauthenticated public
+fetch of the resulting URL): DigitalOcean Spaces defaults new objects
+to private, which silently broke the entire point of
+`03-MULTISITE-AND-STORAGE.md` §5 — a "delivery domain" for files
+nobody but the plugin's own credentials could actually read. Fixed:
+`SpacesClient::put()` now sets `'ACL' => 'public-read'` on every
+upload. Worth remembering for Phase 5's failure-path list: verification
+by API call alone (`head()`) cannot catch this class of bug — only a
+real, unauthenticated public HTTP fetch can.
+
+**18. Where the Media Library "bulk push" belongs.** Requested
+directly after confirming the Phase 2 row action works. Decided: added
+to Phase 2, not Phase 4, because it needs no new infrastructure — it's
+WordPress's native Bulk Actions dropdown looping the exact same
+`PushAttachmentService::push()` call over whichever attachments were
+selected, in one synchronous request. This is a different, smaller
+thing than Phase 4's "push existing media" button, which pushes an
+entire site's un-offloaded library through the Phase 3 queue with a
+resumable AJAX progress popup. The Phase 2 bulk action has no such
+safety net — a large selection can time out mid-batch — so it's
+documented as a convenience for small-to-medium selections, not a
+substitute for Phase 4's feature. See `06-ROADMAP.md` Phase 2.
+
+**19. Splitting status display from status automation.** Requested
+directly: status (offloaded/failed/not-yet-pushed) should be visible
+in the list view, Grid view popup, and single attachment edit screen,
+and those last two are also missing the "Push to bucket" button.
+Decided: the *display* of `network_media_objects.status` moves to
+Phase 2 — the column already exists and is already populated by
+Phase 2's manual push, so showing it needs no new data, only a UI.
+Phase 3 keeps owning the *automation* — the queue actually producing
+`queued`/`pushing`/`verifying` as real, observable states over time,
+rather than those values existing in the schema but never being
+observed because Phase 2's push is synchronous within one request.
+Implementation note: the Grid popup and single edit screen share one
+WordPress mechanism (`attachment_fields_to_edit`), so this is one
+implementation, not two. See `06-ROADMAP.md` Phase 2/3 and
+`05-ADMIN-UI.md` §4.
+
+**20. "Push to bucket" for an already-offloaded attachment.** Found
+directly after building the Phase 2 bulk action and status display:
+the row action, Grid popup button, and edit screen button were all
+shown unconditionally, regardless of status, and `PushAttachmentService`
+re-ran its whole flow for an already-offloaded attachment — which,
+since every file was already verified, did nothing but report "Pushed
+and verified N file(s)" as if it had. That's misleading (and, on the
+Bulk Actions entry, actively wrong for a mixed selection where some
+items are already offloaded). Decided: two changes, not one —
+(a) `PushAttachmentService::push()` checks the stored status first and
+returns a distinct "already offloaded, nothing to push" result instead
+of re-running the push, so this is also safe against direct/bulk
+triggering, not just a UI-level guard; (b) the row action, and the
+Grid popup/edit screen button, are hidden once an attachment is
+already offloaded — there's nothing left to trigger. The Bulk Actions
+entry itself is *not* conditionally hidden (it's a selection-level
+menu item, not attached to one attachment), so its handler now counts
+"already offloaded" separately from "pushed" and "failed" and reports
+all three in the resulting notice, instead of overloading "pushed."
+See `05-ADMIN-UI.md` §4.
+
+**21. Queue tuning numbers Phase 3 needed that the plan didn't pin
+down.** `01-ARCHITECTURE-AND-DATA.md` §3 and `04-UPLOAD-AND-QUEUE-FLOW.md`
+§1 describe the queue's shape (network-wide cron dispatcher, retry
+with backoff) without specifying an interval, a batch size, or a
+retry limit. Decided, requested directly rather than left as silent
+defaults:
+- **Cron interval**: 5 minutes (custom `cron_schedules` entry).
+- **Retries are instant** — a failed job becomes eligible again
+  immediately (`available_at = now`), no escalating backoff delay.
+- **Max attempts before giving up**: configurable via the
+  `network_media_offload_max_attempts` filter, default **3**. After
+  that the job is marked `failed` and the media object shows
+  `Failed: <reason>` through the status display Phase 2 already
+  built — no separate "give up silently" state.
+- **Batch size per dispatch**: configurable via the
+  `network_media_offload_batch_size` filter, default **5**. There's
+  no admin screen in Phase 3 to put a setting field on (that's Phase
+  4), so a filter is the fitting way to make this tunable now without
+  inventing UI ahead of its phase.
+- **Not adding a separate persisted `verifying` state.** The schema
+  reserves it, but `PushAttachmentService::push()` does upload+verify
+  per file inline with no natural sync point to distinguish "pushing"
+  from "verifying" at the object level without restructuring it — and
+  the roadmap's Phase 3 exit condition doesn't require it. Phase 3
+  only adds `queued` (job created) and `pushing` (job claimed) as
+  newly observable states; `offloaded`/`failed` stay as-is.
+
+**22. WordPress cron only fires on a site visit — is that reliable
+enough for the automatic queue?** Raised directly after Phase 3
+shipped: a genuinely low-traffic (or zero-traffic) site or network
+would leave queued jobs sitting untouched indefinitely, since nothing
+about a normal WordPress plugin can trigger PHP to run on its own —
+something external always has to make a request. Real options
+weighed: (a) document + recommend a real server-level crontab hitting
+`wp-cron.php` on a fixed schedule (fully decoupled from visits, the
+standard WordPress answer, already the intent behind
+`04-UPLOAD-AND-QUEUE-FLOW.md` §1's "worth telling the user" note);
+(b) the same thing via a third-party scheduled-ping service instead of
+server access; (c) a queue-health admin notice that doesn't fix the
+underlying gap but makes it visible instead of silent. Decided
+directly: **(c) only, for now.** Visit-triggered WP-Cron stays the
+default with no setup required; if pending jobs have been sitting
+past a threshold (30 minutes, filterable via
+`network_media_offload_stale_queue_minutes`) without being claimed, a
+notice appears for network admins (`network_admin_notices` and
+`admin_notices`, gated on `manage_network_options`) explaining why in
+plain language and pointing at the real-cron fix from `(a)`. This
+doesn't make automatic pushing reliable on a truly quiet site — it
+makes sure that condition is never silently invisible. See
+`05-ADMIN-UI.md` §6.
+
+**23. Phase 4 implementation decisions the plan left open.** Three
+calls needed while building the per-site screen and "push existing
+media":
+- **Capability required for the per-site screen.** Not specified —
+  decided (default): `manage_options`, the standard WordPress
+  capability for a site's own Administrator, consistent with how
+  every other site-level settings screen is gated. Applies to the
+  screen itself, saving retention/enabled, starting/stopping a push,
+  and Retry all.
+- **How Stop and resume know which jobs belong to *this* push, not
+  the whole network queue.** `01-ARCHITECTURE-AND-DATA.md` §4 rules
+  out a formal Operation/OperationTarget table as overkill for one
+  bulk action. Decided: no new table, no new column — the confirmed
+  attachment-ID list is stored in a WordPress transient keyed by
+  site, cleared when the batch finishes or is stopped. The AJAX loop
+  itself doesn't need to know about the transient at all — it just
+  calls the same `JobDispatcher` Phase 3 already built (matching
+  `04-UPLOAD-AND-QUEUE-FLOW.md` §1's framing of the AJAX loop as
+  "faster cron," not a separately-scoped mechanism); only progress
+  display and Stop read the transient's ID list.
+- **"Retry all" re-enqueues through the queue, not a synchronous
+  loop.** The Bulk Actions entry from Phase 2 already accepts
+  synchronous-loop timeout risk as a known limit for a *manual*
+  small-to-medium selection; Phase 4 is specifically about moving
+  bulk work onto the queue instead, so Retry all creates fresh
+  `pending` jobs for every failed attachment on the site (reusing
+  `MediaJobRepository::create()`) rather than pushing them one by one
+  in the same request. A single failed file's own Retry needs no new
+  code at all — it's the same "Push to bucket" trigger Phase 2 built,
+  since retrying *is* pushing it again.
+
+**9. Uninstall behavior.** Was open going into Phase 5 — `uninstall.php`
+did nothing, tables/options/offload records left in place forever.
+Decided directly (asked, not defaulted): an opt-in network setting,
+**"Remove all plugin data if this plugin is deleted,"** off by default,
+mirroring the existing delete-on-delete confirmation pattern
+(`02-SAFETY.md` rule 8). `uninstall.php` now checks that setting before
+dropping anything, and never touches the bucket itself either way —
+only this plugin's own local tables/options.
+
+(A brief pre-release detour: deactivation was made to drop all tables,
+as a shortcut to avoid writing migration code for a schema version
+that had never shipped. That's reverted as of Phase 2 — Phase 2 starts
+creating real offload-tracking rows, and wiping them on a routine
+deactivate would contradict `02-SAFETY.md` rule 8. Deactivation still
+does nothing; only a deliberate uninstall, with the setting above
+turned on, ever drops anything.)
+
+**24. Real bugs found during Phase 5 live hardening, not caught by any
+earlier phase's testing.** Each of these survived Phases 1–4 because
+nothing before Phase 5 forced the specific real-world condition that
+exposed it — multiple real sites/buckets, a genuine credential
+failure, a genuine crash-then-retry, a genuine read-only file. All
+found via real E2E testing (real DigitalOcean Spaces calls, real WP
+entry points), not code review or mocks, consistent with this
+project's testing-rigor rule.
+
+- **Unguarded `head()` calls could crash the whole request.**
+  `PushAttachmentService::pushOneFile()` called `SpacesClient::head()`
+  in two places with no try/catch — `put()` was already guarded, but
+  both `head()` calls weren't. A real credential failure during live
+  testing threw an uncaught `S3Exception` straight through to a fatal
+  error instead of a graceful, honest push failure. This bug predates
+  Phase 5 entirely (it was in the original Phase 2 code); it just took
+  a genuine auth failure during Phase 5's fault-injection testing to
+  surface it. Fixed: both calls are now wrapped, each failing the push
+  cleanly (`connection_failed` / `verification_connection_failed`)
+  instead of crashing.
+- **A previous crashed-but-actually-successful upload looked like a
+  permanent collision.** `pushOneFile()`'s "never overwrite something
+  we don't recognize" check (Safety Rules #4/#5) treated *any* existing
+  object at the target key as someone else's, when a row's own etag
+  wasn't recorded yet. But that's also exactly what a prior attempt
+  looks like if it uploaded successfully and then crashed or timed out
+  before recording it — retrying such a job used to fail permanently
+  as a "collision" against its own past upload, violating Safety Rule
+  6. Fixed: an existing object is only treated as a genuine collision
+  if its content (size + checksum) doesn't match what this push would
+  produce; a match is recovered as verified instead of re-uploaded or
+  rejected. Verified live against the real bucket for both the
+  recovery case and a genuine differing-content collision (confirmed
+  nothing was overwritten in the latter).
+- **`current_revision` was never actually incremented anywhere** —
+  `JobDispatcher::isStale()` has compared a job's revision against it
+  since Phase 3, but the check could never fire. Added
+  `AttachmentEditedSubscriber`, hooked to `wp_update_attachment_metadata`
+  (WordPress's "Edit Image" crop/rotate/scale goes through this), to
+  bump the revision and re-queue on a genuine edit. First attempt was
+  wrong in a way only live testing against WordPress's real upload path
+  caught: that filter fires *multiple times even for one brand-new
+  upload* (`wp_create_image_subsizes()` calls it internally before the
+  caller's own final call), so checking "did metadata already exist"
+  falsely treated an upload still in progress as an edit and bumped the
+  revision twice in one request. Fixed with a request-scoped marker —
+  `NewAttachmentSubscriber` marks an attachment as "created this
+  request" the moment `add_attachment` fires, and `AttachmentEditedSubscriber`
+  skips anything so marked. A real edit happens in an entirely separate
+  later request, where nothing has marked it, so it correctly bumps
+  there. Residual known gap, not fixed: two truly concurrent triggers
+  for the *identical* attachment within the same request (e.g. a
+  manual push racing a same-instant auto-job) aren't fully
+  serialized at the object-revision level — see the dispatcher-stomp
+  finding below, which covers the specific case that was actually
+  observed live; a full row-level lock for every conceivable overlap
+  is not implemented.
+- **Changing bucket mode/name/domain later silently broke the URL of
+  anything already offloaded with its local copy removed.**
+  `AttachmentUrlResolver` recomputed the serving bucket/domain from
+  *current* network/site settings on every request. The README already
+  promised "changing bucket mode does not move already-offloaded
+  files," but that promise only held for files whose local copy still
+  existed (WordPress's own file masked the wrong URL) — a file that had
+  already been removed under retention would start pointing at wherever
+  the *new* settings said, not where it actually lived, the moment
+  settings changed. Fixed: `bucket_name` and `delivery_domain` are now
+  pinned per file at push time (new columns on
+  `network_media_object_files`, schema 1.3.0, with a one-time backfill
+  for pre-existing rows using current settings as the best available
+  guess — never worse than the old behavior for them). Region is still
+  treated as a stable network-wide constant, since nothing in this plan
+  supports moving an account between regions. Verified live: flipping
+  the network to shared mode with a different bucket name did not
+  change an already-served file's computed URL.
+- **The URL resolver also broke the opposite way** — gating on the
+  site's *current* retention policy instead of on whether the local
+  file is actually still there meant switching retention back to "keep
+  permanently" after files were already removed left `wp_get_attachment_url`
+  falling through to WordPress's own logic, pointing at a local file
+  that no longer existed (broken image). Fixed: gated on `file_exists()`
+  of the actual local path instead, which stays correct regardless of
+  how the setting changes later (Safety Rule 10).
+- **The job dispatcher could clobber an already-successful manual push.**
+  Found live: uploading a new attachment auto-enqueues a job; pushing
+  it manually before that job is ever claimed succeeds and (with
+  "remove after verified" on) deletes the local file. When real
+  WP-Cron later claimed the leftover job, `JobDispatcher::processJob()`
+  called `markPushing()` — unconditionally overwriting the already-correct
+  `offloaded` status — *before* checking whether there was anything
+  left to do, then re-ran the push against a local file that no longer
+  existed, turning a real success into a false "no local file" failure.
+  Fixed: `processJob()` now checks `$mediaObject->isOffloaded()` before
+  `markPushing()`, not after, and short-circuits to `markDone()` if so.
+  Reproduced and confirmed fixed live against the real DB.
+- **Turning off "automatic offloading" silently blocked every manual
+  push too.** `03-MULTISITE-AND-STORAGE.md` describes the per-site
+  toggle as pausing *automatic* offloading for new uploads, and the
+  site-settings screen's own copy promises the same — but
+  `PushAttachmentService::doPush()`, the one shared push path for every
+  trigger, checked the same flag unconditionally, silently disabling
+  the manual "Push to bucket" button, Bulk Actions, Retry, and "push
+  existing media" whenever a site had it off. The automatic path was
+  already correctly gated where it belongs — both
+  `NewAttachmentSubscriber` and `AttachmentEditedSubscriber` check the
+  flag *before* ever creating a job — so this check in `doPush()` was
+  redundant for automatic triggers and wrongly overreaching for every
+  manual one. Fixed by removing it from `doPush()` entirely. Not
+  addressed: an auto-job already queued before the site is disabled
+  still runs to completion rather than being cancelled — consistent
+  with the setting's own wording ("new uploads just won't be pushed
+  automatically"), not revisited further.
+- **Local file deletion failing after verification was silently
+  invisible.** `wp_delete_file()` has no return value and never throws,
+  so a failed delete (permissions, a locked file) was undetectable —
+  the "remove after verified" promise could silently not happen with
+  no way for anyone to notice. Fixed: re-checks `file_exists()`
+  afterward and records a non-blocking note
+  (`recordLocalDeleteFailure`) surfaced by `OffloadStatusPresenter` as
+  "Offloaded (local copy could not be removed — still on disk)" —
+  status stays `offloaded` since the bucket copy really is verified
+  good. Verified live on Windows via a read-only file forcing a real
+  `unlink()` failure.
+
+**25. Failure-path items verified by code inspection only, not a forced
+live reproduction.** Two items from the Phase 5 failure-path list have
+no practical way to force through real infrastructure without
+temporarily corrupting the running request itself (not attempted, to
+avoid testing a modified system rather than the real one):
+- **File missing from the bucket after an upload reported success.**
+  The code path (`head()` returning null right after a successful
+  `put()` → `markMissing` + a `missing_after_upload` failure, no
+  destructive action taken) is correct by inspection, but real S3/Spaces
+  strong read-after-write consistency means this doesn't naturally
+  reproduce — forcing it would mean deleting the object in the
+  microsecond between two calls in the same synchronous request.
+- **Checksum mismatch on verification.** Same constraint — the local
+  file and the freshly-read-back remote object are computed from the
+  same upload within one request, so a genuine mismatch would require
+  either bit corruption in transit (not reproducible on demand) or the
+  local file changing mid-request (not possible synchronously).
+- **Upload timeout** was *not* separately forced live either (the AWS
+  SDK's default connect timeout is unbounded, and there's no exposed
+  config hook to shorten it without a temporary code change), but it
+  shares the exact same catch block as the connection-failure test,
+  which *was* forced live (pointed at a nonexistent bucket) — a timeout
+  is just another `\Throwable` through that identical path.
+
+**26. Self-explanatory-pass finding: the per-site screen didn't show
+the delivery domain.** "Where your files go" only ever showed the
+bucket name, never whether a custom delivery domain was in effect —
+a site admin turning on "remove local files" had no way to know what
+hostname would actually serve their files afterward. Fixed: added a
+second line showing either the custom domain or "the default
+DigitalOcean-provided domain," using the same values `PushAttachmentService`
+now pins per file. Not a safety issue, purely a clarity gap caught by
+the self-explanatory pass.
+
+**27. A testing mistake worth recording so it isn't repeated.** While
+forcing a live auth-failure test, a test script overwrote the real
+stored network access key with a placeholder value, then crashed (on
+the real bug described in #24) before its own restore step ran. The
+secret key was untouched and nothing in the bucket was affected, but
+the network's real credentials were briefly wrong until the access key
+was manually re-entered. Lesson: never mutate real, currently-in-use
+credentials/settings to force a failure condition, even temporarily
+and even planning to restore them programmatically — a crash between
+the corrupting step and the restore step is exactly the failure mode
+under test in the first place. Prefer forcing failures at a layer that
+can't take production configuration down with it (a disposable
+per-site bucket name, a throwaway client instance) — which is how the
+rest of Phase 5's fault-injection tests were done, and how any future
+credential-adjacent test should be done.
+
+**28. Blind code audit (no plan docs given, code only) found four more
+real gaps, all fixed and verified live.** Run deliberately without any
+plan document, specifically to catch what a spec-anchored review
+wouldn't. Full findings list kept outside this doc; these four were
+picked as the priority fixes:
+
+- **Non-image attachment thumbnails (PDFs, etc.) never resolved to the
+  bucket.** `AttachmentUrlResolver::filterImageDownsize()` gated its
+  entire named-size branch on `wp_attachment_is_image()`, but
+  WordPress generates and stores PDF preview thumbnails in that exact
+  same `metadata['sizes']` structure a real image uses, and
+  `image_downsize()` itself applies this filter unconditionally,
+  before its own is-image check. Fixed by moving the `is_image()` gate
+  to only the `full`-size branch (a non-image has no meaningful
+  full-size "image" of its own beyond the file itself, already handled
+  by `wp_get_attachment_url`) and dropping it from the named-size
+  branch entirely. Verified live: a synthetic PDF attachment (this
+  environment has no Imagick, so WordPress's own PDF-preview
+  generation can't run here — the metadata shape was built by hand to
+  match what it produces) had its thumbnail correctly resolve to the
+  real bucket, confirmed by an actual public fetch.
+- **Editing an attachment orphaned its previous revision's bucket
+  files forever.** `AttachmentEditedSubscriber` (added in the
+  post-Phase-5 srcset/hardening work) correctly bumps
+  `current_revision` and re-queues on a real edit, but nothing ever
+  cleaned up what the *old* revision had already pushed —
+  `DeleteAttachmentSubscriber` only ever looked at the current revision
+  too, so even a full delete with "also delete from the bucket" on
+  never reached them. Fixed: `PushAttachmentService` now deletes any
+  previous revision's verified files (Safety Rule 3, "replace before
+  delete" — only once the new revision has itself just verified) via a
+  new `cleanupSupersededRevisions()` step, and `DeleteAttachmentSubscriber`
+  now fetches every revision's verified files, not just the current
+  one. Both group files by each file's own stored `bucket_name` (not
+  recomputed from current settings) since an old revision may have
+  been pushed to a bucket that's since changed — same reasoning as the
+  URL-pinning fix in #24. A file whose object key matches the *current*
+  revision's own key is never deleted, even if it's also flagged as
+  "previous revision" — WordPress's default "Edit Image" behavior
+  always generates a new filename, so this doesn't come up normally,
+  but a site defining `IMAGE_EDIT_OVERWRITE` could keep the same
+  filename across edits, and that must never be treated as stale.
+  Verified live end-to-end: edited a real pushed attachment, confirmed
+  via a real bucket listing (not just the database) that the old
+  revision's files were gone and only the new revision's remained.
+  Side finding from the same test, not itself a bug: a single edit
+  operation can bump the revision several times in one request (the
+  same `wp_create_image_subsizes()` multi-call behavior documented in
+  #24's revision-bump entry, this time on a genuine edit rather than
+  the initial upload) — each intermediate bump creates a job that's
+  immediately stale by the time the final one pushes. Safe (Rule 7
+  discards them), just some avoidable queue churn; not fixed, since
+  it's an efficiency question, not a correctness one.
+- **A deleted network site left its jobs erroring forever, with no
+  cleanup.** Nothing listened for site deletion at all. Added
+  `SiteDeletedSubscriber`, hooked to `wp_delete_site`: cancels every
+  job for that `blog_id` outright (there's nothing left to retry
+  against) and removes this plugin's own tracking rows
+  (`network_media_objects`/`object_files`/`site_settings`) for it.
+  Decided directly (asked, not defaulted): never touches the bucket
+  itself, consistent with every other destructive action in this
+  plugin defaulting to off. Verified live: created a site, offloaded
+  media to a real bucket, deleted the site via the real
+  `wp_delete_site()` function, confirmed every plugin row for that
+  site dropped to zero while the bucket's own files (deliberately)
+  stayed untouched.
+- **The "also delete from the bucket" setting's own help text
+  contradicted itself.** `network-settings.php` said in one line that
+  turning the checkbox on "permanently deletes it from the bucket too,
+  network-wide, with no undo" (true, and has been since Phase 2), then
+  immediately followed it with "the hook that actually performs the
+  remote delete is wired up in a later phase — for now this only saves
+  the setting" (false — leftover Phase 1 copy that was never removed
+  once Phase 2 actually wired it up). The second line told the admin
+  the first line's warning wasn't real yet. Fixed by deleting the
+  stale line.
+
+One flagged finding turned out not to be a gap at all: the audit
+(reading code only, no plan document) called the object key pattern
+"half-wired" — DB columns, a generator, and a live preview exist, but
+no UI field ever lets an admin change it. Checked against
+`03-MULTISITE-AND-STORAGE.md` §4, which says plainly: "Fixed for v1,
+not a user-editable template with arbitrary variables." The columns
+exist because `ObjectKeyGenerator` needs the pattern stored somewhere
+even as a constant; the preview exists so admins can *see* the format
+without being able to change it. Confirmed intentional, not a gap —
+raised directly with the user after finding this, who chose to leave
+it as designed rather than override the original decision. Exactly
+the kind of thing a blind, code-only audit can't tell apart from a
+real oversight — worth remembering next time one's run.
+
+**29. Sodium replaced with OpenSSL for credential encryption**
+(Safety Rule 9). Decided directly, not defaulted: the audit's finding
+that a missing `sodium` extension made the entire plugin inert (not
+degraded — completely unusable, including just viewing settings) was
+judged not worth solving by adding a *second* encryption scheme as a
+fallback — carrying two parallel implementations indefinitely for a
+shrinking edge case. Removed sodium entirely; AES-256-GCM via OpenSSL
+(effectively universal on real PHP installs) is now the only scheme.
+`Schema::migrate()` does a one-time re-encryption of anything already
+stored under the old scheme — reads the raw column, decrypts with the
+legacy sodium logic (only possible if sodium is still present; a row
+that can't be decrypted this way is left untouched either way, since
+that means it's already migrated or already unreadable), and
+re-encrypts with the new one. Verified live against this project's own
+real, already-sodium-encrypted production credentials: backed up the
+raw encrypted columns first, ran the migration, confirmed the masked
+value still matched the original and a real `testConnection()` call
+against the real bucket succeeded afterward.
+
+**30. Remaining audit findings, worked through in one pass.** Each
+asked about directly where a real tradeoff existed; the rest fixed
+with a default judgment call, noted here rather than asked, since none
+of them changed any documented behavior or safety guarantee:
+
+- **Alternative queue trigger.** WP-CLI is explicitly out of scope for
+  this plugin, so a real server-level crontab stays the actual fix for
+  a consistently quiet network — but an admin who just wants the
+  queue moved *right now*, in the same visit, had no way to do that.
+  Added a "Process queue now" button on the network settings screen
+  (`JobDispatcher::dispatch()` now returns how many jobs it processed,
+  so the click gets a real, honest count back). Verified live: a
+  freshly queued attachment showed `processed=1` after clicking it, an
+  empty queue showed "Nothing was waiting."
+- **Sites deleted, archived, or spammed shouldn't appear where a
+  bucket gets assigned.** `SiteSettingsRepository::getAllForNetwork()`
+  now excludes archived/spam/deleted sites from `get_sites()` (a fully
+  deleted site is separately handled by `SiteDeletedSubscriber`, #24 —
+  this is about sites that still exist but are in a disabled state).
+  Verified live: an archived site's name disappeared from the network
+  settings dedicated-bucket table immediately, reappeared once
+  un-archived.
+- **Every failure retried identically, even permanent ones.**
+  `RetryPolicy::nextStatus()` now takes the error code and gives up
+  immediately on ones a retry could never fix (`not_configured`,
+  `site_disabled`, `no_local_file`, `collision`) instead of burning
+  through the full attempt limit on something that was never going to
+  succeed. Everything else still retries exactly as before.
+- **New sites got no explanation for why uploads were suddenly
+  offloading.** Added `NewSiteNotice`, hooked to `wp_initialize_site` —
+  only ever shown on sites created after this existed (nothing
+  retroactive for already-established sites), dismissible, and only
+  shown at all if the network is actually configured and the site's
+  automatic offloading is on. Verified live: appeared on a freshly
+  created site's dashboard, gone for good after clicking Dismiss.
+- **The retention confirmation dialog didn't mention #31's direct-file-reader
+  gap.** Added a line naming backup plugins, malware scanners, and
+  image-editing tools specifically, so an admin turning retention on
+  knows this before it happens, not after something else quietly
+  breaks.
+- **Bulk Actions push on a large selection could time out with zero
+  feedback.** Still a single synchronous request (Phase 2's accepted
+  limit, #18 in this list) — but now warns before submitting past 20
+  selected files, naming "push existing media" as the safer
+  alternative for a whole site's backlog.
+- **Large or slow uploads had no bound on how long they could tie up
+  a cron batch slot.** `SpacesClient`'s `S3Client` now sets an explicit
+  10s connect / 60s per-request timeout. Deliberately did *not* also
+  switch to the SDK's automatic multipart upload for large files —
+  found while implementing this that a multipart upload's ETag is a
+  hash of part-hashes, not the plain MD5 this plugin's checksum
+  verification (Safety Rule 1) depends on (see #14's "ETag equals MD5"
+  note, which already flagged this only holds for a single-part
+  upload). Multipart would have made every file over 16MB fail
+  verification incorrectly, not fail more gracefully — reverted that
+  part and kept only the timeout fix, which is what actually addresses
+  the "ties up a slot indefinitely" problem anyway.
+- **The "push existing media" preview scanned the filesystem on every
+  page load.** `ExistingMediaPushService::preview()` now caches its
+  result for 5 minutes (a "Recalculate" link forces a fresh one), and
+  the cache is cleared the moment a push actually starts so the
+  numbers don't sit stale mid-run. `start()` itself never used the
+  cache — it always computes the real, current attachment list fresh.
+- **Domain mapping / moved installs remain untested**, not fixed —
+  nothing keys off site URL or `ABSPATH` so this looks correct by
+  construction, but there's no real test exercising it. Left as a
+  lower-confidence area rather than building a test harness for
+  infrastructure (a domain-mapping plugin, a real path move) not
+  otherwise in use here.
+
+**31. The direct-file-reader gap (backup plugins, malware scanners,
+image editors) is documented, not fixed.** Asked directly: building
+an on-demand re-download-and-cache mechanism for `get_attached_file()`
+would be a real new capability (with its own caching, cleanup, and
+failure-mode questions), not a bug fix, for a plugin whose entire
+value proposition is *removing* the local copy. Chose to make the
+limitation clearly known instead — added to the retention confirmation
+dialog (#30) — over either building that capability or leaving it
+unmentioned.
+
+**32. Audited for the AJAX-poll-vs-cron progress race found in
+`media-r2-offload`** (`plan/10-BUCKET-SYNC-COMPARISON.md` §1) — that
+plugin had a real production incident where a leftover WP-Cron tick and
+the browser's own progress poll both advanced the same batch's saved
+progress state at once, each overwriting the other's write. Checked our
+own `JobDispatcher`/`ExistingMediaPushService` for the same shape of bug
+directly against the code, not just by analogy:
+
+- `MediaJobRepository::claimBatch()` claims jobs via one atomic
+  `UPDATE ... WHERE status = 'pending' ... LIMIT %d` tagged with a fresh
+  `lock_token`, not a check-then-set. Two dispatches racing (the network
+  cron tick, an AJAX tick from an open "push existing media" popup, and a
+  "Process queue now" click could all land in the same instant) can never
+  claim the same job row twice — each UPDATE only ever matches rows still
+  `pending`, so the rows a slower dispatch's `UPDATE` actually locks are,
+  by definition, rows the faster one didn't already take.
+- Unlike `media-r2-offload`'s pre-fix design, our progress display is
+  never a stored blob one process writes and another overwrites —
+  `ExistingMediaPushService::computeProgress()` recomputes offloaded/
+  failed counts fresh from `network_media_objects` on every call. There
+  is no "progress" value in memory or in a transient for two writers to
+  race on; the transient only holds the immutable attachment-ID list for
+  the batch, written once at `start()`.
+- `assets/admin-site-settings.js`'s poller was already the self-
+  rescheduling `setTimeout` shape (schedules the next tick only inside
+  the previous request's own `.then()`), not the naive fixed-interval
+  `setInterval` that made `media-r2-offload`'s version of this bug worse
+  — nothing to fix there.
+
+Conclusion: this specific race is already structurally prevented, by the
+atomic claim plus always-recompute-from-source-of-truth design, not by
+luck. The one *related* but distinct and already-documented gap (#24,
+"two truly concurrent triggers for the identical attachment... aren't
+fully serialized") is about two separate job rows for the same media
+object both getting created and claimed, not about progress-state being
+overwritten — a narrower, already-accepted residual risk, not this bug.
+No code changes made as a result of this audit.
+
+**33. One shared review-table-then-progress-popup component, adopted
+for every bulk action.** Directly requested, following #32's audit:
+`media-r2-offload` pauses several of its bulk actions in a review step
+(a checkbox table of every candidate) before actually running them,
+rather than starting immediately behind a plain confirm() dialog —
+`plan/10-BUCKET-SYNC-COMPARISON.md` §2 flagged this as worth adopting.
+Built once, reused everywhere, instead of once per bulk action:
+
+- `assets/admin-bulk-action-popup.js` — the UI: a Review Table screen
+  (checkbox rows, Start/Cancel) and a Progress screen (bar/text, Stop),
+  with a self-rescheduling poller and a `resume()` entry point for
+  reconnecting to a batch already running server-side on page load.
+  Cancelling an unstarted review makes no server call at all — nothing
+  has been queued yet, unlike `media-r2-offload`'s `awaiting_selection`
+  status, which needed one because their candidates are computed on
+  the *server* on first tick; ours are computed synchronously by the
+  caller before the popup even opens.
+- `BatchJobRunner` — the engine: start/tick/progress/stop against a
+  transient-tracked attachment-ID list, identical in shape to what
+  `ExistingMediaPushService` already did alone. Pulled out so "push
+  existing media," "retry all," and the Media Library bulk push (new
+  services `RetryFailedService`, `BulkPushService`) share one
+  implementation instead of three near-copies, per
+  `09-CODING-STANDARDS.md`'s "no duplicated logic" rule.
+- **The Media Library "Push to bucket" Bulk Actions entry changed
+  shape, not just UI**: it used to loop `PushAttachmentService::push()`
+  synchronously in one request (the accepted Phase 2 timeout risk,
+  #18) and only warned above 20 selected files. It now enqueues the
+  selection through the real queue via `BulkPushService`, the same as
+  every other bulk action — removing the timeout risk instead of
+  warning about it. The old `admin-bulk-push-warning.js` confirm()
+  dialog and the `handle_bulk_actions-upload` synchronous handler were
+  both deleted rather than kept alongside the new path, per the same
+  no-duplicated-logic rule — there is no longer a JS-disabled fallback
+  for this one entry, matching this plugin's existing assumption of JS
+  everywhere else in its admin UI (Test Connection, every confirm()
+  dialog).
+- **"Process queue now" changed shape too**: it used to run exactly
+  one dispatch batch and redirect with a count. It now opens a
+  progress popup (no review table — nothing to select) that keeps
+  calling the dispatcher until the network-wide pending count reaches
+  zero or the admin stops it, via a new `QueueDrainService`. Unlike the
+  other three services, Stop here never cancels a job — every job it
+  processes already existed before the popup opened, so there is
+  nothing of the popup's own to undo.
+- Verified live end-to-end against this project's real WordPress
+  install and real DigitalOcean Spaces bucket for every flow: real
+  attachments uploaded through WordPress's own `wp_upload_bits()` path
+  (never a hand-inserted DB row), pushed through `admin-ajax.php`'s
+  real dispatch (not a direct method call — including confirming a bad
+  nonce and a missing auth cookie are both actually rejected), verified
+  offloaded via a real unauthenticated public fetch of the resulting
+  URL, a real forced failure (a genuinely deleted local file, not a
+  mutated credential) driven through the new retry AJAX path, and the
+  Media Library bulk-push path's "exclude already-offloaded" filter
+  confirmed against a real mixed selection. All test attachments and
+  their real bucket objects were deleted afterward. One real side
+  effect observed during this pass, not a bug: because every batch
+  engine call drains from the *same* shared queue (by design, see
+  #32), a tick issued for one batch can and did finish jobs that
+  belonged to a different, unrelated attachment sitting pending in the
+  queue at the same time — exactly the intended "faster cron" behavior
+  the queue was designed around, just faster in practice than expected
+  when several test fixtures were queued close together.
+
+**34. Attachment↔bucket-object identification made explicit, in both
+directions.** Raised directly: today the only link between a
+WordPress attachment and its bucket object is this plugin's own
+`network_media_objects`/`network_media_object_files` tables — nothing
+on the WordPress side or the bucket side identifies the pairing
+independently. Decided directly (asked, not defaulted): add both
+halves, since they protect against different failure modes and cost
+very different amounts to add.
+
+- **Bucket-side (forward-only)**: every push now sets
+  `x-amz-meta-attachment-id` and `x-amz-meta-blog-id` on the object
+  itself (`SpacesClient::put()`'s new `$metadata` parameter, threaded
+  through from `PushAttachmentService::doPush()`). This makes a bucket
+  object self-identifying from the bucket side alone — useful for a
+  manual audit or a future reconciliation feature, without needing
+  database access at all. Deliberately **not** backfilled onto
+  anything already uploaded: doing so would mean re-uploading every
+  historical file just to add a header, which is a real (if small)
+  risk to files that are already correctly verified, for a benefit
+  that's purely diagnostic. Existing files simply won't have it.
+- **WordPress-side (backfilled)**: a new durable marker,
+  `OffloadLocationMeta` (`_network_media_offload_location` postmeta,
+  JSON-encoded bucket name/object key/delivery domain for the original
+  file only, not every derivative), set on every successful push,
+  independent of this plugin's own tables. Unlike the bucket-side
+  metadata, this one *is* backfilled for everything already offloaded
+  (`Schema::migrate()`'s new `backfillOffloadLocationPostmeta()`, DB
+  version 1.5.0) — backfilling it is cheap (a read from our own tables
+  plus a postmeta write, no re-upload) so there was no reason to leave
+  already-offloaded attachments without it. Never overwrites a marker
+  that's already correctly set; an edit that bumps the revision
+  updates it to the new file before the old one is cleaned up, in the
+  same request.
+- **Not built**: no admin UI surfaces either of these yet, and no
+  reconciliation feature reads them back — this is the identification
+  layer a future recovery/reconciliation tool would need, not that
+  tool itself. Verified live: pushed a real attachment, confirmed the
+  postmeta marker via `OffloadLocationMeta::get()` and the bucket
+  metadata via a real public `curl -I` showing both `x-amz-meta-*`
+  headers; then cleared the postmeta, forced a fresh migration pass,
+  and confirmed the backfill restored the correct value; confirmed
+  `Schema::migrate()` is safe to re-run. Test attachment and its real
+  bucket object were deleted afterward.
+
+**35. Filter by offload status in the Media Library, both views.**
+Requested directly. Options mirror `OffloadStatusPresenter`'s
+vocabulary: Not yet pushed / Queued / Pushing… / Offloaded / Failed
+(single source of truth: `OffloadStatusFilter::options()`).
+
+- **List view**: a real WordPress list-table filter
+  (`restrict_manage_posts` renders the dropdown, `pre_get_posts` sets
+  `post__in` from `MediaObjectRepository::findAttachmentIdsForStatusFilter()`)
+  — the same mechanism, and the same request/response cycle, as
+  WordPress's own mime-type and date filters.
+- **Grid view**: WordPress's Grid view has no PHP hook to add a
+  filter to — its attachments load via `wp_ajax_query_attachments()`,
+  not a page-load `WP_Query`. The filter is added client-side instead
+  (`assets/admin-media-grid-status-filter.js`, extending
+  `wp.media.view.AttachmentsBrowser.prototype.createToolbar` with a
+  `wp.media.view.AttachmentFilters` subclass — the same base class
+  WordPress's own Grid view filters use), and read server-side via a
+  new `ajax_query_attachments_args` filter. That filter has to read
+  the custom query key directly from `$_REQUEST['query']` rather than
+  the `$query` array the hook receives — WordPress's own
+  `wp_ajax_query_attachments()` only copies a fixed whitelist of keys
+  from the request into `$query` before this filter ever runs, and a
+  custom key isn't on it. This is the standard, necessary technique
+  for adding any custom Grid view filter, not a security bypass — the
+  key actually being set (`post__in`) is already on that whitelist.
+- "Not yet pushed" matches an attachment with no tracking row at all,
+  or an explicit `local_only` status — same two-case definition
+  `findUnoffloadedAttachmentIdsForSite()` already uses for one half of
+  its own "un-offloaded" set (that method's set is broader: everything
+  not yet `offloaded`, including `queued`/`pushing`/`failed`; this
+  filter treats each of those as its own distinct, separately
+  selectable option instead).
+- Verified live against three real attachments in three real,
+  distinct states (a genuinely untouched one — created with automatic
+  offloading briefly turned off so nothing raced it into `queued`
+  before the check; a genuinely offloaded one via a real push to the
+  real bucket; a genuinely failed one via a real missing-local-file
+  push run through the actual job dispatcher, not a direct `push()`
+  call — a direct call hits the same early-return-without-marking-
+  failed gap described in #24, which is the dispatcher's
+  responsibility to resolve, not a bug in this filter). Confirmed via
+  real HTTP: the List view page for every status value showed exactly
+  the right attachment and no others (including the empty-result
+  states, `queued`/`pushing`), and the real `query-attachments` AJAX
+  endpoint returned exactly the right ID for every status value the
+  Grid view JS would send. The JS itself (the Backbone view
+  extension) was checked for syntax validity and reviewed against
+  WordPress core's own filter-view pattern, but not clicked in an
+  actual browser — no browser automation tool is available in this
+  environment; the server-side contract it depends on is proven, the
+  client-side wiring is reviewed but not interactively confirmed.
+
+**36. Retroactive local-copy cleanup — a real gap raised directly:**
+retention only ever acts at push time. A site that started on "keep
+local files as a backup" and later switches to "remove after
+verified" gets that behavior for new pushes only; every already-
+offloaded file from before the switch keeps its local copy forever,
+with no way to go back and clean those up. Three connected decisions,
+all asked about directly rather than defaulted:
+
+- **A new stored column, `has_local_copy`, not a live check for
+  display.** The obvious naive approach — check `file_exists()`
+  wherever the status is shown — was rejected the same way
+  `ExistingMediaPushService`'s preview count was: it's exactly the
+  kind of per-row disk scan that's fine once, expensive across a whole
+  list table. `has_local_copy` is set at the one moment it's known for
+  free — right after a push, from whether retention removed the file
+  or left it alone (`PushAttachmentService::markOffloaded()`,
+  `removeLocalFiles()`) — and otherwise trusted as stored. Backfilled
+  once for every already-offloaded attachment at migration time (DB
+  version 1.6.0) — cheap, since it's a read from this plugin's own
+  tables plus one `file_exists()` per row, not a re-upload.
+- **Live reconciliation only when viewing one specific attachment.**
+  `LocalCopyReconciler`, called from
+  `AttachmentStatusController::addStatusField()` (the single edit
+  screen and the Grid popup — both go through
+  `attachment_fields_to_edit`, so this is one implementation, not
+  two), does a real `file_exists()` check and corrects the stored
+  column if it's wrong, before rendering. List-view rendering and the
+  status filter never do this — they trust the stored value, which
+  can drift until something touches that specific attachment again (a
+  push, the cleanup action below, or someone opening it individually).
+  Decided directly: that staleness window is an acceptable, explicit
+  tradeoff for keeping list-view rendering and filtering cheap, not a
+  bug to close.
+- **Gating `local_delete_failed` on the live-reconciled value too, not
+  just the stored error code.** A side effect of the above worth
+  calling out on its own: the old "Offloaded (local copy could not be
+  removed — still on disk)" message used to be driven purely by a
+  stored error flag that nothing ever cleared. If that file was later
+  removed by *anything* other than this plugin retrying, the message
+  would have kept claiming "still on disk" forever. `OffloadStatusPresenter::offloadedLabel()`
+  now checks `hasLocalCopy` first for all three offloaded states —
+  plain "Offloaded," "Offloaded, local copy intact," and the
+  local-delete-failed note only reachable through the second — so a
+  stale error can never survive a reconciliation that finds the file
+  actually gone.
+- **A per-site "Free local disk space" button and a Media Library
+  "Remove local copy from server" bulk action, both — decided directly
+  when asked "does adding the bulk action too hurt, given everything
+  else would already be in place."** Both share one engine
+  (`LocalCleanupService`) and the same review-table-then-progress
+  popup every other bulk action in this plugin uses.
+  `LocalCleanupService` first shipped as its own bespoke
+  transient-tracked batch (reasoning: removing a local file is
+  synchronous, so it seemed to need no retry-with-backoff the way a
+  push does) — caught on review as a DRY violation with a real
+  functional cost, not just a style nit: it only advanced while the
+  admin's own browser was polling it, unlike every other batch action
+  here, which keeps advancing via the network-wide cron dispatcher even
+  with the tab closed, because those go through the real
+  `network_media_jobs` queue. Reworked so `LocalCleanupService` is a
+  thin wrapper around `BatchJobRunner` too, creating real
+  `remove_local_copy` jobs that `JobDispatcher` runs through
+  `LocalCopyRemover` — the exact same mechanism `push_attachment` jobs
+  use, just a different per-item action. `BatchJobRunner`'s progress
+  computation, previously tied to `MediaObject.status` (`offloaded`/
+  `failed`, meaningful only for a push), now branches by job type: a
+  non-push batch reads its own jobs' terminal status directly
+  (`MediaJobRepository::statusCountsForIds()`) instead, since "removed
+  a local copy" was never a `MediaObject.status` value to begin with.
+  Bucket content is never touched by either trigger.
+- **Generalized the Media Library bulk-action popup script** from one
+  hardcoded action to a list collected via a new
+  `network_media_offload_bulk_actions` filter, each controller
+  contributing its own config — necessary because a second
+  `wp_localize_script()` call under the same handle/object name would
+  have silently overwritten the first controller's data rather than
+  merging with it. `Plugin::registerBulkActionsScript()` is the one
+  place that collects every contribution and does the actual enqueue.
+- Verified live end-to-end: real attachments pushed under both
+  retention policies, confirmed `has_local_copy` landed correctly for
+  each (`1` for "keep," `0` for "remove") straight out of a real push;
+  confirmed the List view and both filter options show the right pill
+  for each; manually deleted a local file outside the plugin entirely
+  to simulate drift, confirmed the List view kept showing the stale
+  "local copy intact" pill until the single edit screen was opened,
+  at which point the stored value corrected itself and the List view
+  reflected the fix on the next load; ran the real backfill migration
+  and confirmed it correctly filled in `has_local_copy` for a genuine
+  pre-existing offloaded attachment from before this feature existed;
+  drove the per-site cleanup button's candidates/start/tick AJAX
+  end-to-end against a real disposable attachment, confirming the
+  local file was actually gone afterward and the real bucket copy
+  stayed reachable; drove the Media Library bulk action with a mixed
+  selection (one already-clean, one not) and confirmed both the
+  candidates endpoint and the start endpoint independently excluded
+  the already-clean one rather than trusting the client's selection;
+  confirmed both Bulk Actions dropdown entries ("Push to bucket" and
+  "Remove local copy from server") render together with no data lost
+  between the two controllers' filter contributions. All test
+  attachments and their real bucket objects were deleted afterward,
+  and the site's retention/enabled settings were restored to what they
+  were before this pass.
+
+**37. Bulk actions were missing from the Media Library's Grid view —
+a real gap raised directly:** both Bulk Actions entries only ever
+showed up in List view's dropdown, because they were registered on
+`bulk_actions-upload`, a PHP filter that dropdown alone reads. Grid
+view's "Bulk Select" toolbar is a separate, JS-only (Backbone) UI with
+no PHP filter of its own — the same gap the status filter dropdown
+hit in #35, and the same fix shape: a small script
+(`assets/admin-media-grid-bulk-actions.js`) extends
+`wp.media.view.AttachmentsBrowser.prototype.createToolbar` again, this
+time adding one `wp.media.view.Button` per registered action. DRY was
+the explicit ask: rather than a second implementation, this is a
+second *trigger* for the exact same two actions — `NMOBulkPopup` (the
+shared popup engine) gained one new method, `openForIds(config, ids)`,
+pulled out of what used to be List-view-script-only logic ("fetch
+candidates for these IDs, then open the review popup"), so both the
+List view's checkbox-form submit handler and the new Grid view buttons
+call the same function with the same
+`network_media_offload_bulk_actions` filter config — zero bulk-action
+business logic duplicated between the two trigger surfaces. No new PHP
+endpoints; the existing `Plugin::registerBulkActionsScript()` enqueue
+point just also enqueues this second script.
+
+The button's shown/disabled state initially copied core's own "Delete
+permanently" button (`wp.media.view.DeleteSelectedButton` in
+`wp-includes/js/media-grid.js`) too literally: that button relies on
+`wp.media.view.Button` re-rendering itself whenever its `disabled`
+model attribute *changes value*, and on `render()` only ever
+`addClass()`-ing the hidden/visible class, never removing it. Caught
+live (raised directly, not found by review): the buttons only appeared
+once an attachment was *also* selected, and stayed visible after
+leaving Bulk Select mode entirely. Root cause: entering Bulk Select
+with nothing selected doesn't change `disabled` (already `true`), so
+nothing re-renders and the `hidden` class — added once at page load
+and never removed — just sits there; the same non-removal meant
+leaving select mode never took it back off either. Fixed by binding
+`render` directly to `select:activate`/`select:deactivate` (not
+relying on an incidental `disabled` change) and using
+`toggleClass('hidden', …)` instead of two `addClass()` branches, so
+every render recomputes the class from scratch regardless of prior
+state.
+
+Verified live: fetched the real, authenticated Grid view page
+(`upload.php?mode=grid`) and confirmed the script tag and the
+localized `networkMediaOffloadBulkActions` config (both actions,
+correct titles) are present, in the right dependency order. For the
+actual button logic, no browser automation tool is available in this
+environment, so a syntax check alone wouldn't have caught the
+show/hide bug (both bugs were syntactically valid, semantically
+wrong) — instead, the real `wp.media.view.Button`/mode-event mechanism
+was transcribed faithfully from the installed `media-views.js`/
+`media-grid.js` (real prototypal inheritance via
+`Button.prototype.initialize.apply(this, …)`, the same dispatch core's
+own subclasses use — not a flattened stand-in) into a Node harness that
+`eval()`s the actual plugin script unmodified and drives it through
+activate/select/deselect/deactivate/reactivate, asserting the resulting
+hidden/disabled state at each step. All 11 assertions pass. This is a
+real functional simulation of the DOM-adjacent logic, not a browser
+click — still not a substitute for one, but a stronger check than
+syntax validity alone.
+
+**38. Full-codebase blind DRY + edge-case audit** — run by a
+subagent deliberately given no prior context on this project (not
+primed with `plan/`, `README.md`, or any conversation history), asked
+to read every file under `src/`/`assets/`/`tests/Unit/` fresh and
+report duplication and correctness gaps. See `08-WORKING-RULES.md` §4
+for this as a standing practice going forward, and `09-CODING-
+STANDARDS.md` for the rules it prompted. 15 findings, all fixed:
+
+- **Edge cases:**
+  1. `AttachmentEditedSubscriber` re-queued a push job on *any*
+     `wp_update_attachment_metadata` call, with no check that the file
+     actually changed or that a local copy still existed — could flip
+     a correctly-offloaded, already-locally-removed attachment to a
+     permanent, unrecoverable `Failed`. See Safety Rule 11.
+  2. No dedup against an already-pending job for the same media
+     object before creating a new one — `findUnoffloadedAttachmentIdsForSite()`
+     included `queued`/`pushing` attachments, and `BatchJobRunner::start()`
+     had a real TOCTOU race between reading and writing its transient.
+  3. `network_media_network_settings` had no `UNIQUE` constraint;
+     `NetworkSettingsRepository::save()` was a non-atomic
+     look-then-insert-or-update.
+  4. `SiteSettingsRepository`'s manual upsert never checked
+     `$wpdb->insert()`'s return value — a losing concurrent insert
+     failed silently, no error shown to the admin.
+  5. The network-settings object-key live preview (JS `.replace()`,
+     first-match-only) could disagree with the real generator (PHP
+     `str_replace()`, all matches) on a custom pattern reusing the
+     same placeholder twice.
+  6. A narrow race in `Secrets::key()`'s lazy first-use key
+     generation (two concurrent first-ever encrypts).
+  7. `SpacesClient::delete(): bool` could never actually return
+     `false` — misleading signature. Fixed: signature changed to
+     `void` (both callers already only ever `try`/`catch`, neither
+     used the return value).
+  8. `NetworkSettingsController::saveDedicatedBuckets()` didn't guard
+     against a non-string POST value for a bucket name — a crafted
+     request could hit an uncaught `TypeError` in
+     `sanitize_text_field()`, not just store a garbage value. Fixed
+     with an `is_string()` guard.
+- **DRY violations**, each collapsed into one shared implementation:
+  a repository `update()` helper triplicated verbatim (now
+  `RepositoryWrites::touchedUpdate()`, a shared trait); `groupByBucket()`
+  duplicated in two services (`Support\GroupFilesByBucket`); three
+  slightly different ID-array-from-`$_POST` extractors
+  (`Support\RequestIds::fromPost()`); the capability+nonce AJAX guard
+  duplicated across five call sites, not just four
+  (`Admin\AjaxGuard::requireCapability()`); the "confirm before
+  enabling" toggle logic duplicated three times server-side
+  (`Admin\ConfirmableToggle`) and reimplemented from scratch once
+  client-side (`assets/admin-confirmable-toggle.js`,
+  `window.NMOConfirmableToggle`); `admin-site-settings.js` hand-rolling
+  progress-text formatting that `NMOBulkPopup.defaultProgressText()`
+  already generalizes — now exported and reused, and the popup's own
+  DOM renderer falls back to it automatically when a caller doesn't
+  supply `renderProgress`; the tick-response skeleton (the part with
+  real duplicated conditional logic — `candidates`/`start`/`stop`
+  stayed each controller's own, since they genuinely differ in shape
+  between a bulk action and a site-wide trigger) repeated across six
+  handlers, now `Admin\BatchAjaxResponses::tick()`.
+
+The `network_media_network_settings` table's new `UNIQUE KEY singleton`
+(finding #3, `RepositoryWrites::upsertOnUniqueKey()`) is a real schema
+change — DB version bumped to 1.7.0, with a one-time
+`Schema::dedupeNetworkSettingsRows()` pre-migration step (keeps the
+most-recently-updated row if more than one somehow already exists, a
+no-op in the overwhelmingly common single-row case) so the new
+constraint can't fail to apply on an existing install.
+
+Verified live: ran the real 1.7.0 migration against the live dev
+database (confirmed exactly one row survives, the new unique key
+exists, `region`/`access_key` unchanged); round-tripped
+`NetworkSettingsRepository::save()` and
+`SiteSettingsRepository::saveSiteAdminSettings()` with unchanged values
+through the new atomic-upsert path (still exactly one row each,
+values intact); confirmed `MediaJobRepository::create()` called twice
+for the same `(media object, revision, job type)` inserts only one row
+and returns the same job both times; confirmed the
+`AttachmentEditedSubscriber` fix directly — pushed a disposable
+attachment, deleted its local file the way retention would, then fired
+a real `wp_update_attachment_metadata` write and confirmed no job was
+created and the status stayed `offloaded` rather than flipping to
+`Failed`; drove a real AJAX round trip through
+`network_media_offload_start_existing_push`/`..._tick_existing_push`
+(exercising `AjaxGuard`, `BatchAjaxResponses`, and `RequestIds`
+together) and a real `network_admin_edit_` form POST for the network
+settings save (exercising `ConfirmableToggle` and the atomic upsert
+together) — both completed correctly. All disposable test attachments
+and their real bucket objects were deleted afterward. Full PHPUnit
+suite (32 tests) and a full `php -l`/`node --check` sweep of every
+source file stayed green throughout.

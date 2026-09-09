@@ -1,0 +1,41 @@
+<?php
+
+declare(strict_types=1);
+
+namespace NetworkMediaOffload\Persistence;
+
+if (! defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * Read model for one network_media_objects row — one per attachment,
+ * across the whole network. See plan/01-ARCHITECTURE-AND-DATA.md §3.
+ */
+final class MediaObject
+{
+    public function __construct(
+        public readonly int $id,
+        public readonly int $blogId,
+        public readonly int $attachmentId,
+        public readonly int $currentRevision,
+        public readonly string $status,
+        public readonly ?string $offloadedAt = null,
+        public readonly ?string $verifiedAt = null,
+        public readonly ?string $lastErrorCode = null,
+        public readonly ?string $lastErrorMessage = null,
+        // Null means "not tracked" — never set (row predates 1.6.0 and
+        // hasn't been backfilled or touched yet) or not meaningful for
+        // this status. Only ever trustworthy once `status` is
+        // `offloaded`; kept as a stored value instead of a live
+        // file_exists() check so list-view rendering and the status
+        // filter stay cheap — see plan/07-OPEN-QUESTIONS.md #36.
+        public readonly ?bool $hasLocalCopy = null
+    ) {
+    }
+
+    public function isOffloaded(): bool
+    {
+        return $this->status === 'offloaded';
+    }
+}
