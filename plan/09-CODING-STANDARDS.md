@@ -58,6 +58,13 @@ DB table prefix:  network_media_   (already used throughout 01-ARCHITECTURE-AND-
   compatibility branches make the current contract harder to see and
   should be reserved for public APIs, persisted data, migrations, or
   cases where old callers can genuinely still exist.
+- **When a task explicitly rules out migrations or backward
+  compatibility, remove the old internal contract from runtime code,
+  tests, and docs in the same change.** Before finishing, grep for the
+  old function names, option names, schema columns, placeholders, and
+  UI globals. Keeping an old branch "just in case" requires explicit
+  approval and a concrete public/persisted-data reason documented in
+  the plan.
 - **Every table meant to hold at most one row per natural key needs an
   actual database-level `UNIQUE` constraint enforcing it, and every
   "is there already a row for this?" write path uses a real atomic

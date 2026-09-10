@@ -8,6 +8,9 @@ logged and when.
 ## [Unreleased]
 
 ### Added
+- Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
+  script for the specific `2025/09/Icon-2.svg` object-key collision
+  case.
 - Technical plan drafted (`plan/`), covering architecture, data model,
   safety rules, multisite/storage configuration, upload and queue
   flow, admin UI, and roadmap.
@@ -176,6 +179,10 @@ logged and when.
   action now includes a File type column.
 
 ### Changed
+- Post-Phase-5: bucket object keys now use WordPress's actual
+  attachment-relative upload path as the source of truth, so
+  imported/backdated files keep their real uploads directory in the
+  bucket instead of being re-bucketed by attachment post date.
 - Post-Phase-5: the network settings screen moved from a submenu of
   Network Admin → Settings into its own top-level Network Admin menu
   item; the per-site settings screen moved from its own top-level
@@ -397,7 +404,5 @@ logged and when.
   attachment/revision/job-type. `Secrets`' first-use encryption key
   generation had a similar narrow race, now closed the same way
   (`add_network_option`'s built-in "only if absent" semantics). The
-  network-settings object-key live preview could disagree with the
-  real generator on a custom pattern reusing the same placeholder
-  twice (JS `.replace()` only replaces the first match; PHP's
-  `str_replace()` replaces every match).
+  network-settings object-key live preview now uses the same fixed
+  relative-path format as the real generator.

@@ -219,9 +219,3 @@ if (! defined('ABSPATH')) {
         <?php esc_html_e('Process queue now', 'network-media-offload'); ?>
     </button>
 </div>
-<script>
-    window.networkMediaOffloadSettingsData = <?php echo wp_json_encode([
-        'sharedPattern' => $settings->sharedPrefixPattern,
-        'dedicatedPattern' => $settings->dedicatedPrefixPattern,
-    ]); ?>;
-</script>

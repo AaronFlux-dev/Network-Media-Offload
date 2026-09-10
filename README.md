@@ -92,6 +92,11 @@ upload" is turned on for that site, the local copies are deleted only
 after every file verifies — and the attachment keeps displaying
 correctly afterward, served from the bucket instead.
 
+Bucket object keys follow WordPress's stored attachment path relative
+to the uploads directory. If WordPress says a file lives at
+`2025/09/photo.jpg`, the bucket key keeps that `2025/09` path even if
+the attachment's post date is in a different month.
+
 A plain-language offload status, shown as a colored pill (Not yet
 pushed / Queued / Pushing… / Offloaded / **Offloaded, local copy
 intact** / Failed: *reason*), is shown in the list view's own column,

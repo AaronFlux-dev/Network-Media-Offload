@@ -64,8 +64,6 @@ access_key                (encrypted at rest)
 secret_key                 (encrypted at rest)
 bucket_mode                ('shared' | 'dedicated')
 shared_bucket_name         (used when bucket_mode = 'shared')
-shared_prefix_pattern       (default: 'sites/{blog_id}/uploads/{year}/{month}/{filename}')
-dedicated_prefix_pattern    (default: 'uploads/{year}/{month}/{filename}')
 shared_delivery_domain      (nullable; used when bucket_mode = 'shared')
 delete_remote_on_attachment_delete   (bool, default: false)
 updated_at

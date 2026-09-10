@@ -11,22 +11,21 @@ if (! defined('ABSPATH')) {
 /**
  * Builds the "here's what a real key would look like" example string
  * shown on the network settings screen, per
- * plan/03-MULTISITE-AND-STORAGE.md §4. Pure string formatting — no
- * relation to the real object-key generation Phase 2 will build for
- * actual pushes.
+ * plan/03-MULTISITE-AND-STORAGE.md §4. Pure string formatting, using
+ * the same fixed relative-path contract as real object-key generation.
  */
 final class ObjectKeyPreview
 {
     private const EXAMPLE_BLOG_ID = 7;
-    private const EXAMPLE_FILENAME = 'photo.jpg';
+    private const EXAMPLE_RELATIVE_PATH = '2026/08/photo.jpg';
 
-    public static function forSharedMode(string $pattern): string
+    public static function forSharedMode(): string
     {
-        return ObjectKeyPattern::render($pattern, gmdate('Y'), gmdate('m'), self::EXAMPLE_FILENAME, self::EXAMPLE_BLOG_ID);
+        return ObjectKeyGenerator::generate('shared', self::EXAMPLE_BLOG_ID, self::EXAMPLE_RELATIVE_PATH);
     }
 
-    public static function forDedicatedMode(string $pattern): string
+    public static function forDedicatedMode(): string
     {
-        return ObjectKeyPattern::render($pattern, gmdate('Y'), gmdate('m'), self::EXAMPLE_FILENAME, null);
+        return ObjectKeyGenerator::generate('dedicated', self::EXAMPLE_BLOG_ID, self::EXAMPLE_RELATIVE_PATH);
     }
 }

@@ -56,6 +56,13 @@ if (! function_exists('__')) {
     }
 }
 
+if (! function_exists('current_time')) {
+    function current_time($type, $gmt = 0)
+    {
+        return '2026-09-10 00:00:00';
+    }
+}
+
 if (! function_exists('trailingslashit')) {
     function trailingslashit($value)
     {

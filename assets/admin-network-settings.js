@@ -2,37 +2,11 @@
     'use strict';
 
     var settings = window.networkMediaOffloadSettings || {};
-    var patterns = window.networkMediaOffloadSettingsData || {};
     var EXAMPLE_BLOG_ID = '7';
-    var EXAMPLE_FILENAME = 'photo.jpg';
+    var EXAMPLE_RELATIVE_PATH = '2026/08/photo.jpg';
 
-    // String.prototype.replace() with a plain string argument only
-    // replaces the first match — PHP's str_replace() (what
-    // Support\ObjectKeyPattern::render() actually uses server-side for
-    // this exact substitution) replaces every match. A custom prefix
-    // pattern reusing the same placeholder twice (e.g.
-    // "{year}/{year}/{filename}") used to render correctly here but
-    // wrong in this live preview — split()/join() replaces every
-    // occurrence of a literal string, matching str_replace(). See
-    // plan/07-OPEN-QUESTIONS.md #38.
-    function replaceAll(haystack, needle, replacement) {
-        return haystack.split(needle).join(replacement);
-    }
-
-    function renderExampleKey(pattern, includeBlogId) {
-        var now = new Date();
-        var year = String(now.getFullYear());
-        var month = String(now.getMonth() + 1).padStart(2, '0');
-
-        var key = replaceAll(pattern, '{year}', year);
-        key = replaceAll(key, '{month}', month);
-        key = replaceAll(key, '{filename}', EXAMPLE_FILENAME);
-
-        if (includeBlogId) {
-            key = replaceAll(key, '{blog_id}', EXAMPLE_BLOG_ID);
-        }
-
-        return key;
+    function sharedExampleKey() {
+        return 'sites/' + EXAMPLE_BLOG_ID + '/uploads/' + EXAMPLE_RELATIVE_PATH;
     }
 
     function initModeToggle() {
@@ -116,7 +90,7 @@
             var bucket = (bucketInput && bucketInput.value) || 'your-bucket';
             var region = (regionInput && regionInput.value) || 'region';
             var domain = (domainInput && domainInput.value.trim()) || (bucket + '.' + region + '.digitaloceanspaces.com');
-            var key = renderExampleKey(patterns.sharedPattern || '', true);
+            var key = sharedExampleKey();
 
             preview.textContent = 'https://' + domain.replace(/^https?:\/\//, '').replace(/\/$/, '') + '/' + key;
         }

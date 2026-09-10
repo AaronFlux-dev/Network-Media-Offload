@@ -91,15 +91,19 @@ Phase 2 builds both together (deletion mechanic + `wp_get_attachment_url`
 and derivative/srcset URL filters), rather than shipping one without
 the other. See `06-ROADMAP.md` Phase 2.
 
-**13. Year/month in the object key when WordPress isn't organizing
-uploads into month/year folders.** The object key pattern
-(`03-MULTISITE-AND-STORAGE.md` §4) assumes `{year}/{month}` are always
-available, but that's only true when WordPress's own "organize uploads
-into month- and year-based folders" setting is on — the plugin doesn't
-control that setting. Decided (default): derive `{year}`/`{month}`
-from the attachment's `post_date` always, not by parsing WordPress's
-actual file path. Keeps the bucket's own organization consistent
-regardless of the site's local uploads setting.
+**13. Date folders in the object key when WordPress isn't organizing
+uploads into month/year folders.** Initially decided to derive object
+key date folders from the attachment's `post_date`, independent of the
+local uploads path. Revised after a real collision case: an
+October attachment whose actual `_wp_attached_file` lived in
+`2025/09/Icon-2.svg` was pushed to a `2025/10/Icon-2.svg` object key,
+colliding with a different file that genuinely lived under
+`2025/10/Icon-2.svg`. Current decision: WordPress's stored relative
+path is the source of truth. Runtime key generation no longer reads
+stored prefix-pattern settings; it derives the fixed shared/dedicated
+object key directly from bucket mode, blog ID, and `_wp_attached_file`.
+No migration is required for existing rows because already-offloaded
+files keep their stored object keys.
 
 **14. Checksum algorithm (Safety Rule #9/§3's "hardcoded, not
 user-facing").** Decided (default): MD5. DigitalOcean Spaces (like S3)
@@ -540,14 +544,11 @@ picked as the priority fixes:
 One flagged finding turned out not to be a gap at all: the audit
 (reading code only, no plan document) called the object key pattern
 "half-wired" — DB columns, a generator, and a live preview exist, but
-no UI field ever lets an admin change it. Checked against
-`03-MULTISITE-AND-STORAGE.md` §4, which says plainly: "Fixed for v1,
-not a user-editable template with arbitrary variables." The columns
-exist because `ObjectKeyGenerator` needs the pattern stored somewhere
-even as a constant; the preview exists so admins can *see* the format
-without being able to change it. Confirmed intentional, not a gap —
-raised directly with the user after finding this, who chose to leave
-it as designed rather than override the original decision. Exactly
+no UI field ever lets an admin change it. Revisited after the real
+collision case in #13: current runtime code has no object-key pattern
+columns or renderer. The preview exists so admins can *see* the fixed
+format without being able to change it. Confirmed intentional, not a
+gap after the relative-path decision in #13. Exactly
 the kind of thing a blind, code-only audit can't tell apart from a
 real oversight — worth remembering next time one's run.
 
@@ -1036,10 +1037,9 @@ STANDARDS.md` for the rules it prompted. 15 findings, all fixed:
   4. `SiteSettingsRepository`'s manual upsert never checked
      `$wpdb->insert()`'s return value — a losing concurrent insert
      failed silently, no error shown to the admin.
-  5. The network-settings object-key live preview (JS `.replace()`,
-     first-match-only) could disagree with the real generator (PHP
-     `str_replace()`, all matches) on a custom pattern reusing the
-     same placeholder twice.
+  5. The network-settings object-key live preview was coupled to the
+     old placeholder-rendering design; the current preview follows the
+     fixed relative-path format directly.
   6. A narrow race in `Secrets::key()`'s lazy first-use key
      generation (two concurrent first-ever encrypts).
   7. `SpacesClient::delete(): bool` could never actually return

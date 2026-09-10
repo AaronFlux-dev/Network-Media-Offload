@@ -339,8 +339,6 @@ final class Schema
             secret_key TEXT NULL,
             bucket_mode VARCHAR(20) NOT NULL DEFAULT 'shared',
             shared_bucket_name VARCHAR(255) NOT NULL DEFAULT '',
-            shared_prefix_pattern VARCHAR(255) NOT NULL DEFAULT 'sites/{blog_id}/uploads/{year}/{month}/{filename}',
-            dedicated_prefix_pattern VARCHAR(255) NOT NULL DEFAULT 'uploads/{year}/{month}/{filename}',
             shared_delivery_domain VARCHAR(255) NULL,
             delete_remote_on_attachment_delete TINYINT(1) NOT NULL DEFAULT 0,
             remove_data_on_uninstall TINYINT(1) NOT NULL DEFAULT 0,

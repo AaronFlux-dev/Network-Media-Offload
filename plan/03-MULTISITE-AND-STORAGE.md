@@ -8,8 +8,9 @@ super admin only):
 - DigitalOcean Spaces access key / secret key.
 - Endpoint / region.
 - Bucket mode: **Shared bucket** or **Dedicated bucket per site**.
-- If shared: the one bucket name, and the folder pattern used per
-  site (default `sites/{blog_id}/uploads/{year}/{month}/{filename}`).
+- If shared: the one bucket name; each site's files are kept under
+  that site's fixed `sites/{blog_id}/uploads/{relative_path}` key
+  prefix.
 - If dedicated: a list of every site on the network with a bucket
   name field for each (blank = not yet configured, offloading stays
   off for that site until it's set).
@@ -71,12 +72,20 @@ pushes/replacements use the new setting. If you later want a real
 explicit, separately-confirmed action — not something a settings
 change does on its own.
 
-## 4. Object key pattern
+## 4. Object key format
 
 Fixed for v1, not a user-editable template with arbitrary variables:
 
-- Dedicated mode: `uploads/{year}/{month}/{filename}`
-- Shared mode: `sites/{blog_id}/uploads/{year}/{month}/{filename}`
+- Dedicated mode: `uploads/{relative_path}`
+- Shared mode: `sites/{blog_id}/uploads/{relative_path}`
+
+`{relative_path}` is WordPress's own attachment path relative to the
+uploads base directory, e.g. `2025/09/photo.jpg`. This is the only path
+input and the source of truth: if an attachment's post date is October
+but WordPress stored the physical file under `2025/09`, the bucket key
+follows `2025/09`. The object key is not a stored or user-editable
+template, and any legacy prefix-pattern columns already present in a
+database are ignored by current runtime code.
 
 The settings screen shows a live example of what a real key would look
 like given the current settings, so the admin isn't guessing.

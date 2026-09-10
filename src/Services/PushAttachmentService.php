@@ -116,7 +116,6 @@ final class PushAttachmentService
         }
 
         $mediaObject = $this->objects->findOrCreate($blogId, $attachmentId);
-        $prefixPattern = $bucketMode === 'dedicated' ? $networkSettings->dedicatedPrefixPattern : $networkSettings->sharedPrefixPattern;
 
         $client = new SpacesClient(
             SpacesEndpoint::forRegion($networkSettings->region),
@@ -141,11 +140,9 @@ final class PushAttachmentService
 
         foreach ($files as $file) {
             $objectKey = ObjectKeyGenerator::generate(
-                $prefixPattern,
                 $bucketMode,
                 $blogId,
-                $attachmentId,
-                wp_basename($file['relativeLocalPath'])
+                $file['relativeLocalPath']
             );
 
             $row = $this->objectFiles->upsertPending(

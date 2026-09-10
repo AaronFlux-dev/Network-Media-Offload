@@ -36,8 +36,6 @@ final class NetworkSettingsRepository
             secretKey: $this->decryptOrEmpty((string) ($row['secret_key'] ?? '')),
             bucketMode: (string) $row['bucket_mode'],
             sharedBucketName: (string) $row['shared_bucket_name'],
-            sharedPrefixPattern: (string) $row['shared_prefix_pattern'],
-            dedicatedPrefixPattern: (string) $row['dedicated_prefix_pattern'],
             sharedDeliveryDomain: $row['shared_delivery_domain'] !== null ? (string) $row['shared_delivery_domain'] : null,
             deleteRemoteOnAttachmentDelete: (bool) $row['delete_remote_on_attachment_delete'],
             removeDataOnUninstall: (bool) $row['remove_data_on_uninstall'],

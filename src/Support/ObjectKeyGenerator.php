@@ -9,22 +9,18 @@ if (! defined('ABSPATH')) {
 }
 
 /**
- * Real object-key generation. {year}/{month} come from the
- * attachment's own post_date, not from parsing WordPress's actual
- * upload folder — that folder only exists when the site's "organize
- * uploads into month- and year-based folders" setting is on, which
- * this plugin doesn't control. See plan/07-OPEN-QUESTIONS.md #13.
+ * Real object-key generation. The local WordPress relative path is
+ * the source of truth so imported/backdated media keeps the same
+ * directory identity in the bucket that it has in uploads.
  */
 final class ObjectKeyGenerator
 {
-    public static function generate(string $pattern, string $bucketMode, int $blogId, int $attachmentId, string $filename): string
+    public static function generate(string $bucketMode, int $blogId, string $relativeLocalPath): string
     {
-        $postDate = get_post($attachmentId)?->post_date ?: current_time('mysql');
-        $year = substr($postDate, 0, 4);
-        $month = substr($postDate, 5, 2);
+        $relativePath = ltrim(str_replace('\\', '/', $relativeLocalPath), '/');
 
-        $blogIdForPattern = $bucketMode === 'dedicated' ? null : $blogId;
-
-        return ObjectKeyPattern::render($pattern, $year, $month, $filename, $blogIdForPattern);
+        return $bucketMode === 'dedicated'
+            ? 'uploads/' . $relativePath
+            : 'sites/' . $blogId . '/uploads/' . $relativePath;
     }
 }
