@@ -79,7 +79,7 @@
 
             actions.forEach(function (config, index) {
                 this.toolbar.set('networkMediaOffloadBulkAction' + index, new BulkActionButton({
-                    text: config.i18n.title,
+                    text: config.title,
                     controller: controller,
                     priority: -65 - index,
                     click: function () {

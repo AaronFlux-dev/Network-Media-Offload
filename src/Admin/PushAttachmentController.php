@@ -79,8 +79,13 @@ final class PushAttachmentController
             'tickAction' => 'network_media_offload_tick_bulk_push',
             'stopAction' => 'network_media_offload_stop_bulk_push',
             'doneField' => 'offloaded',
+            'title' => __('Push to bucket', 'network-media-offload'),
+            'columns' => [
+                __('File', 'network-media-offload'),
+                __('File type', 'network-media-offload'),
+                '',
+            ],
             'i18n' => [
-                'title' => __('Push to bucket', 'network-media-offload'),
                 'reviewIntro' => __(
                     'Uncheck anything you want to skip. Once started, this keeps working through the queue in the background even if you close this window — press Stop to actually cancel it.',
                     'network-media-offload'
@@ -89,12 +94,11 @@ final class PushAttachmentController
                     '%d of your selection are already offloaded and are not shown below — nothing left to do for them. Uncheck anything else you want to skip. Once started, this keeps working through the queue in the background even if you close this window — press Stop to actually cancel it.',
                     'network-media-offload'
                 ),
-                'colFile' => __('File', 'network-media-offload'),
-                'colDetail' => '',
                 'allSkipped' => __('Every file you selected is already offloaded — nothing to push.', 'network-media-offload'),
                 'nothingToDo' => __('Nothing to push.', 'network-media-offload'),
                 'startButton' => __('Start', 'network-media-offload'),
                 'cancelButton' => __('Cancel', 'network-media-offload'),
+                'closeButton' => __('Close', 'network-media-offload'),
                 'stopButton' => __('Stop', 'network-media-offload'),
                 'starting' => __('Starting…', 'network-media-offload'),
                 'stopping' => __('Stopping…', 'network-media-offload'),

@@ -64,8 +64,13 @@ final class LocalCleanupBulkActionController
             'tickAction' => 'network_media_offload_tick_bulk_local_cleanup',
             'stopAction' => 'network_media_offload_stop_bulk_local_cleanup',
             'doneField' => 'removed',
+            'title' => __('Remove local copy from server', 'network-media-offload'),
+            'columns' => [
+                __('File', 'network-media-offload'),
+                __('File type', 'network-media-offload'),
+                __('Local space used', 'network-media-offload'),
+            ],
             'i18n' => [
-                'title' => __('Remove local copy from server', 'network-media-offload'),
                 'reviewIntro' => __(
                     'Uncheck anything you want to keep for now. This only removes the local copy; the bucket copy is untouched either way.',
                     'network-media-offload'
@@ -74,12 +79,11 @@ final class LocalCleanupBulkActionController
                     '%d of your selection either aren\'t offloaded yet or already have no local copy, and are not shown below. Uncheck anything else you want to keep for now.',
                     'network-media-offload'
                 ),
-                'colFile' => __('File', 'network-media-offload'),
-                'colDetail' => __('Local space used', 'network-media-offload'),
                 'allSkipped' => __('Nothing in your selection has a local copy to remove.', 'network-media-offload'),
                 'nothingToDo' => __('Nothing to remove.', 'network-media-offload'),
                 'startButton' => __('Start', 'network-media-offload'),
                 'cancelButton' => __('Cancel', 'network-media-offload'),
+                'closeButton' => __('Close', 'network-media-offload'),
                 'stopButton' => __('Stop', 'network-media-offload'),
                 'starting' => __('Starting…', 'network-media-offload'),
                 'stopping' => __('Stopping…', 'network-media-offload'),

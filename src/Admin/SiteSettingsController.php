@@ -112,6 +112,7 @@ final class SiteSettingsController
                     'network-media-offload'
                 ),
                 'colFile' => __('File', 'network-media-offload'),
+                'colType' => __('File type', 'network-media-offload'),
                 'colSize' => __('Size', 'network-media-offload'),
                 'colReason' => __('Reason it failed', 'network-media-offload'),
                 'retryTitle' => __('Retry failed files', 'network-media-offload'),
@@ -127,6 +128,7 @@ final class SiteSettingsController
                 'colSpace' => __('Local space used', 'network-media-offload'),
                 'startButton' => __('Start', 'network-media-offload'),
                 'cancelButton' => __('Cancel', 'network-media-offload'),
+                'closeButton' => __('Close', 'network-media-offload'),
                 'stopButton' => __('Stop', 'network-media-offload'),
                 'starting' => __('Starting…', 'network-media-offload'),
                 'stopping' => __('Stopping…', 'network-media-offload'),

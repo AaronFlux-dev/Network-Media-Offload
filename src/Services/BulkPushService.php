@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace NetworkMediaOffload\Services;
 
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Support\AttachmentFiles;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -39,7 +40,7 @@ final class BulkPushService
      * so the admin knows they were seen, not silently dropped.
      *
      * @param array<int, int> $attachmentIds
-     * @return array{candidates: array<int, array{id: int, label: string, detail: string}>, skipped: int}
+     * @return array{candidates: array<int, array{id: int, label: string, type: string, detail: string}>, skipped: int}
      */
     public function candidates(int $blogId, array $attachmentIds): array
     {
@@ -58,6 +59,7 @@ final class BulkPushService
             $result[] = [
                 'id' => $attachmentId,
                 'label' => get_the_title($attachmentId) ?: ('#' . $attachmentId),
+                'type' => AttachmentFiles::typeLabel($attachmentId),
                 'detail' => '',
             ];
         }

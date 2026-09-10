@@ -41,6 +41,7 @@ window.NMOBulkPopup = (function () {
                                 '<thead><tr>' +
                                     '<td class="check-column"><input type="checkbox" class="nmo-bulk-popup-select-all" checked></td>' +
                                     '<th class="nmo-bulk-popup-col-label"></th>' +
+                                    '<th class="nmo-bulk-popup-col-type"></th>' +
                                     '<th class="nmo-bulk-popup-col-detail"></th>' +
                                 '</tr></thead>' +
                                 '<tbody class="nmo-bulk-popup-review-rows"></tbody>' +
@@ -68,6 +69,7 @@ window.NMOBulkPopup = (function () {
             review: overlay.querySelector('.nmo-bulk-popup-review'),
             reviewIntro: overlay.querySelector('.nmo-bulk-popup-review-intro'),
             colLabel: overlay.querySelector('.nmo-bulk-popup-col-label'),
+            colType: overlay.querySelector('.nmo-bulk-popup-col-type'),
             colDetail: overlay.querySelector('.nmo-bulk-popup-col-detail'),
             selectAll: overlay.querySelector('.nmo-bulk-popup-select-all'),
             rows: overlay.querySelector('.nmo-bulk-popup-review-rows'),
@@ -132,6 +134,18 @@ window.NMOBulkPopup = (function () {
         els.start.hidden = name !== 'review';
         els.cancel.hidden = name !== 'review';
         els.stop.hidden = name !== 'progress';
+        els.stop.disabled = false;
+
+        if (name === 'progress') {
+            els.stop.textContent = i18n('stopButton', 'Stop');
+        }
+    }
+
+    function showCloseAction() {
+        els.start.hidden = true;
+        els.stop.hidden = true;
+        els.cancel.hidden = false;
+        els.cancel.textContent = i18n('closeButton', 'Close');
     }
 
     function renderRows(candidates) {
@@ -151,11 +165,15 @@ window.NMOBulkPopup = (function () {
             var labelTd = document.createElement('td');
             labelTd.textContent = item.label || '';
 
+            var typeTd = document.createElement('td');
+            typeTd.textContent = item.type || '';
+
             var detailTd = document.createElement('td');
             detailTd.textContent = item.detail || '';
 
             row.appendChild(checkTd);
             row.appendChild(labelTd);
+            row.appendChild(typeTd);
             row.appendChild(detailTd);
             els.rows.appendChild(row);
         });
@@ -176,6 +194,10 @@ window.NMOBulkPopup = (function () {
             els.progressTrack.classList.remove('is-indeterminate');
         } else {
             els.progressTrack.classList.add('is-indeterminate');
+        }
+
+        if (data && data.done) {
+            showCloseAction();
         }
     }
 
@@ -198,6 +220,7 @@ window.NMOBulkPopup = (function () {
             if (!json.success) {
                 els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
                 stopPolling();
+                showCloseAction();
                 return;
             }
 
@@ -212,6 +235,7 @@ window.NMOBulkPopup = (function () {
         }).catch(function () {
             els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
             stopPolling();
+            showCloseAction();
         });
     }
 
@@ -223,6 +247,7 @@ window.NMOBulkPopup = (function () {
         ajax(state.config.startAction, extraFields).then(function (json) {
             if (!json.success) {
                 els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
+                showCloseAction();
                 return;
             }
 
@@ -231,6 +256,9 @@ window.NMOBulkPopup = (function () {
             if (!json.data.done) {
                 state.pollTimer = setTimeout(poll, state.config.pollDelayMs || 800);
             }
+        }).catch(function () {
+            els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
+            showCloseAction();
         });
     }
 
@@ -251,9 +279,11 @@ window.NMOBulkPopup = (function () {
 
     function onStopClick() {
         stopPolling();
+        els.stop.disabled = true;
         els.progressText.textContent = i18n('stopping', 'Stopping…');
 
         if (!state.config.stopAction) {
+            showCloseAction();
             return;
         }
 
@@ -261,7 +291,14 @@ window.NMOBulkPopup = (function () {
             if (json.success) {
                 renderProgress(json.data);
                 els.progressText.textContent = i18n('stopped', 'Stopped.');
+                showCloseAction();
+                return;
             }
+            els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
+            showCloseAction();
+        }).catch(function () {
+            els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
+            showCloseAction();
         });
     }
 
@@ -358,8 +395,9 @@ window.NMOBulkPopup = (function () {
 
         if (Array.isArray(config.candidates) && config.candidates.length > 0) {
             els.reviewIntro.textContent = config.reviewIntro || '';
-            els.colLabel.textContent = (config.columns && config.columns[0]) || '';
-            els.colDetail.textContent = (config.columns && config.columns[1]) || '';
+            els.colLabel.textContent = config.columns[0];
+            els.colType.textContent = config.columns[1];
+            els.colDetail.textContent = config.columns[2];
             els.skippedNote.textContent = config.skippedNote || '';
             els.skippedNote.hidden = !config.skippedNote;
             renderRows(config.candidates);
@@ -375,6 +413,7 @@ window.NMOBulkPopup = (function () {
             showScreen('progress');
             els.stop.hidden = true;
             els.progressText.textContent = config.emptyMessage || i18n('done', 'Nothing to do.');
+            showCloseAction();
             return;
         }
 

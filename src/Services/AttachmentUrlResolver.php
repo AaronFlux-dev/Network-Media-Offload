@@ -16,12 +16,9 @@ if (! defined('ABSPATH')) {
 
 /**
  * Once retention has removed an attachment's local files, WordPress
- * still needs to serve it from somewhere — this resolves the bucket
- * URL for a specific file (the original, or a named size) when that's
- * the case, or returns null to mean "let WordPress do its normal
- * thing" otherwise. Wired into wp_get_attachment_url, image_downsize,
- * and wp_calculate_image_srcset (arbitrary [width, height] size
- * requests still aren't covered — see plan/07-OPEN-QUESTIONS.md #16).
+ * still needs to serve it from somewhere. This resolves the bucket URL
+ * for a specific file when the local copy is gone, or returns null to
+ * mean "let WordPress do its normal thing" otherwise.
  */
 final class AttachmentUrlResolver
 {
@@ -52,7 +49,7 @@ final class AttachmentUrlResolver
 
     /**
      * @param mixed $default
-     * @param int|string|array $size
+     * @param int|string|array<int, int> $size
      * @return mixed
      */
     public function filterImageDownsize($default, int $attachmentId, $size)
@@ -64,10 +61,8 @@ final class AttachmentUrlResolver
         }
 
         if ($size === 'full') {
-            // A non-image attachment (a PDF, say) has no full-size
-            // "image" of its own beyond the file itself, which
-            // wp_get_attachment_url already resolves regardless of
-            // mime type — only a real image's full size belongs here.
+            // A non-image attachment has no full-size "image" beyond
+            // the file itself; wp_get_attachment_url handles that.
             if (! wp_attachment_is_image($attachmentId)) {
                 return $default;
             }
@@ -76,25 +71,20 @@ final class AttachmentUrlResolver
             $width = (int) ($metadata['width'] ?? 0);
             $height = (int) ($metadata['height'] ?? 0);
             $isIntermediate = false;
-        } elseif (is_string($size) && isset($metadata['sizes'][$size])) {
-            // Deliberately NOT gated on wp_attachment_is_image() —
-            // WordPress generates and stores preview thumbnails for
-            // PDFs (and other non-image types) in this exact same
-            // metadata['sizes'] structure, and image_downsize() itself
-            // doesn't gate on mime type either (core applies this
-            // filter unconditionally, before its own is-image check).
-            // A real-world usage audit found this gate was silently
-            // excluding every non-image attachment's thumbnail from
-            // ever being resolved once its local copy was removed.
-            $relativePath = AttachmentRelativePath::forSize($attachmentId, $size);
-            $width = (int) ($metadata['sizes'][$size]['width'] ?? 0);
-            $height = (int) ($metadata['sizes'][$size]['height'] ?? 0);
-            $isIntermediate = true;
         } else {
-            // Arbitrary [width, height] requests and unregistered size
-            // names aren't covered yet — falls through to WordPress's
-            // own (unchanged, pre-Phase-2) behavior.
-            return $default;
+            // Use WordPress's own intermediate-size selection so named
+            // sizes and arbitrary [width, height] requests behave the
+            // same way core would, including PDF preview thumbnails.
+            $intermediate = AttachmentRelativePath::forRequestedSize($attachmentId, $size, $metadata);
+
+            if ($intermediate === null) {
+                return $default;
+            }
+
+            $relativePath = $intermediate['relativeLocalPath'];
+            $width = $intermediate['width'];
+            $height = $intermediate['height'];
+            $isIntermediate = true;
         }
 
         if ($relativePath === null) {
@@ -103,13 +93,35 @@ final class AttachmentUrlResolver
 
         $url = $this->resolve($attachmentId, $relativePath);
 
-        return $url === null ? $default : [$url, $width, $height, $isIntermediate];
+        if ($url !== null) {
+            return [$url, $width, $height, $isIntermediate];
+        }
+
+        // If the local original is gone, returning false/default lets
+        // WordPress build a guessed remote derivative URL by replacing
+        // the original filename in the resolved bucket URL. Do not let
+        // an unverified derivative path become trusted that way.
+        if (! $this->hasLocalFile(AttachmentRelativePath::original($attachmentId))) {
+            $localUrl = $this->localUrlIfFileExists($relativePath);
+
+            if ($localUrl !== null) {
+                return [$localUrl, $width, $height, $isIntermediate];
+            }
+
+            $fallback = $this->verifiedOriginalFallback($attachmentId, $metadata, $size);
+
+            if ($fallback !== null) {
+                return $fallback;
+            }
+        }
+
+        return $default;
     }
 
     /**
      * WordPress's own wp_calculate_image_srcset() rebuilds every size's
      * URL straight from the local uploads path, ignoring whatever
-     * wp_get_attachment_url/image_downsize already resolved — it needs
+     * wp_get_attachment_url/image_downsize already resolved. It needs
      * its own filter, not a side effect of the other two.
      *
      * @param array<int, array{url: string, descriptor: string, value: int}> $sources
@@ -144,10 +156,8 @@ final class AttachmentUrlResolver
 
     /**
      * Every relative-to-uploads-basedir path this attachment could
-     * have, keyed by filename — built from the exact $imageMeta the
-     * srcset filter already received, not a fresh metadata fetch, so
-     * it's guaranteed consistent with what WordPress used to build
-     * $sources in the first place.
+     * have, keyed by filename. Built from the exact $imageMeta the
+     * srcset filter already received, not a fresh metadata fetch.
      *
      * @param array<string, mixed> $imageMeta
      * @return array<string, string>
@@ -190,35 +200,67 @@ final class AttachmentUrlResolver
             return null;
         }
 
-        // Deliberately not gated on the site's *current* retention
-        // policy — found live during Phase 5 hardening: a site that
-        // switches from "remove after verified" back to "keep
-        // permanently" after files were already removed would
-        // otherwise fall straight through to WordPress's own URL
-        // logic, pointing at a local file that no longer exists
-        // (broken image). Whether the local copy is actually still
-        // there is the real question, and checking that directly
-        // stays correct no matter how the setting changes later —
-        // Safety Rule 10.
         $absoluteLocalPath = trailingslashit(wp_get_upload_dir()['basedir']) . $relativeLocalPath;
 
         if (file_exists($absoluteLocalPath)) {
             return null;
         }
 
-        // bucket_name/delivery_domain come from the file row itself —
-        // pinned to what was actually true when this file was pushed
-        // (see PushAttachmentService::doPush()), not recomputed from
-        // current network/site settings, which may have changed since.
-        // Region is the one exception: it's treated as a stable,
-        // network-wide constant that isn't expected to change without
-        // a full re-push anyway (nothing in this plan supports moving
-        // an account between regions).
+        // bucket_name/delivery_domain come from the file row itself:
+        // pinned to what was actually true when this file was pushed,
+        // not recomputed from current network/site settings.
         return DeliveryUrl::build(
             $fileRow->bucketName,
             $this->networkSettings->get()->region,
             $fileRow->deliveryDomain,
             $fileRow->objectKey
         );
+    }
+
+    private function hasLocalFile(?string $relativeLocalPath): bool
+    {
+        if ($relativeLocalPath === null) {
+            return false;
+        }
+
+        return file_exists(trailingslashit(wp_get_upload_dir()['basedir']) . $relativeLocalPath);
+    }
+
+    private function localUrlIfFileExists(string $relativeLocalPath): ?string
+    {
+        if (! $this->hasLocalFile($relativeLocalPath)) {
+            return null;
+        }
+
+        return trailingslashit(wp_get_upload_dir()['baseurl']) . str_replace('\\', '/', $relativeLocalPath);
+    }
+
+    /**
+     * @param int|string|array<int, int> $size
+     * @param array<string, mixed> $metadata
+     * @return array{0: string, 1: int, 2: int, 3: bool}|null
+     */
+    private function verifiedOriginalFallback(int $attachmentId, array $metadata, int|string|array $size): ?array
+    {
+        $relativeOriginal = AttachmentRelativePath::original($attachmentId);
+
+        if ($relativeOriginal === null) {
+            return null;
+        }
+
+        $originalUrl = $this->resolve($attachmentId, $relativeOriginal);
+
+        if ($originalUrl === null) {
+            return null;
+        }
+
+        $width = (int) ($metadata['width'] ?? 0);
+        $height = (int) ($metadata['height'] ?? 0);
+
+        if ($width > 0 || $height > 0) {
+            [$width, $height] = image_constrain_size_for_editor($width, $height, $size);
+        }
+
+        return [$originalUrl, $width, $height, false];
     }
 }

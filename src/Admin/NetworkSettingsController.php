@@ -93,6 +93,7 @@ final class NetworkSettingsController
                     'network-media-offload'
                 ),
                 'queueDrainTitle' => __('Process queue now', 'network-media-offload'),
+                'closeButton' => __('Close', 'network-media-offload'),
                 'stopButton' => __('Stop', 'network-media-offload'),
                 'stopping' => __('Stopping…', 'network-media-offload'),
                 'starting' => __('Starting…', 'network-media-offload'),

@@ -208,9 +208,6 @@ only this plugin's own local settings and offload history.
 
 ## What's NOT yet built
 
-- Arbitrary `[width, height]` image size requests aren't rewritten —
-  only the main image URL, named/registered sizes, and the responsive
-  `srcset` attribute are covered.
 - No dry-run mode, no detailed job/queue internals screen, no
   operation history log — deliberately out of scope for v1, see
   `plan/05-ADMIN-UI.md` §5.

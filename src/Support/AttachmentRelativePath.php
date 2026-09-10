@@ -56,4 +56,58 @@ final class AttachmentRelativePath
 
         return $dir . $metadata['sizes'][$size]['file'];
     }
+
+    /**
+     * @param int|string|array<int, int> $size
+     * @param array<string, mixed> $metadata
+     * @return array{relativeLocalPath: string, width: int, height: int}|null
+     */
+    public static function forRequestedSize(int $attachmentId, int|string|array $size, array $metadata): ?array
+    {
+        if (! is_string($size) && ! is_array($size)) {
+            return null;
+        }
+
+        $intermediate = image_get_intermediate_size($attachmentId, $size);
+
+        if (! is_array($intermediate) || ! isset($intermediate['file'])) {
+            return null;
+        }
+
+        $relativePath = self::fromIntermediate($intermediate, $metadata);
+
+        if ($relativePath === null) {
+            return null;
+        }
+
+        return [
+            'relativeLocalPath' => $relativePath,
+            'width' => (int) ($intermediate['width'] ?? 0),
+            'height' => (int) ($intermediate['height'] ?? 0),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $intermediate
+     * @param array<string, mixed> $metadata
+     */
+    private static function fromIntermediate(array $intermediate, array $metadata): ?string
+    {
+        if (isset($intermediate['path']) && is_string($intermediate['path']) && $intermediate['path'] !== '') {
+            return str_replace('\\', '/', $intermediate['path']);
+        }
+
+        if (! isset($intermediate['file']) || ! is_string($intermediate['file']) || $intermediate['file'] === '') {
+            return null;
+        }
+
+        if (! isset($metadata['file']) || ! is_string($metadata['file']) || $metadata['file'] === '') {
+            return $intermediate['file'];
+        }
+
+        $dir = dirname($metadata['file']);
+        $dir = ($dir === '.' || $dir === '') ? '' : trailingslashit($dir);
+
+        return $dir . $intermediate['file'];
+    }
 }

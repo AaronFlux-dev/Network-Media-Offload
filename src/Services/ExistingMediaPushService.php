@@ -90,7 +90,7 @@ final class ExistingMediaPushService
      * disk scanning is exactly what made `preview()` need caching in
      * the first place.
      *
-     * @return array<int, array{id: int, label: string, detail: string}>
+     * @return array<int, array{id: int, label: string, type: string, detail: string}>
      */
     public function candidates(int $blogId): array
     {
@@ -111,6 +111,7 @@ final class ExistingMediaPushService
                 $result[] = [
                     'id' => $attachmentId,
                     'label' => get_the_title($attachmentId) ?: ('#' . $attachmentId),
+                    'type' => AttachmentFiles::typeLabel($attachmentId),
                     'detail' => size_format($bytes),
                 ];
             }

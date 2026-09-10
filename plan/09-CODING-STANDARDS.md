@@ -43,6 +43,21 @@ DB table prefix:  network_media_   (already used throughout 01-ARCHITECTURE-AND-
   time they're retyped. A full-codebase audit found seven such
   patterns duplicated two to six times each — see
   `07-OPEN-QUESTIONS.md` #38.
+- **Before creating a new class, support file, JS module, or helper,
+  first identify the existing class/module that already owns that
+  responsibility and extend it when the new behavior fits there.**
+  "Small" one-purpose helpers still add a new convention for future
+  readers to learn; they are only justified when the codebase does
+  not already have an appropriate home, or when extracting the helper
+  removes real complexity from multiple existing owners. Do not
+  reinvent a parallel abstraction for behavior WordPress core or an
+  existing plugin helper already provides.
+- **When every caller is inside this plugin and is being updated in
+  the same change, update the contract directly instead of adding
+  backward-compatibility fallbacks for the old shape.** Internal
+  compatibility branches make the current contract harder to see and
+  should be reserved for public APIs, persisted data, migrations, or
+  cases where old callers can genuinely still exist.
 - **Every table meant to hold at most one row per natural key needs an
   actual database-level `UNIQUE` constraint enforcing it, and every
   "is there already a row for this?" write path uses a real atomic

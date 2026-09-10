@@ -169,6 +169,12 @@ logged and when.
   from plain "Offloaded" — shown in the list view, the status filter,
   the Grid popup, and the single edit screen.
 
+- Post-Phase-5: arbitrary `[width, height]` image size requests are
+  now resolved through WordPress's own intermediate-size selection and
+  served from verified bucket rows once local copies are gone.
+- Post-Phase-5: every review/confirmation table shown before a bulk
+  action now includes a File type column.
+
 ### Changed
 - Post-Phase-5: the network settings screen moved from a submenu of
   Network Admin → Settings into its own top-level Network Admin menu
@@ -259,6 +265,13 @@ logged and when.
   the review popup" logic. See `plan/07-OPEN-QUESTIONS.md` #37.
 
 ### Fixed
+- Post-Phase-5: the shared bulk-action popup no longer shows an
+  empty third footer button in the review step, and terminal progress
+  states now show a single Close action instead of leaving Stop visible
+  after the task is already complete.
+- Post-Phase-5: bumped the plugin asset version so browsers fetch the
+  updated admin popup JavaScript/CSS for the new confirmation-table
+  "File type" column instead of reusing stale `0.1.0` assets.
 - Phase 1: the network settings "Save Changes" button silently
   redirected to the Network Dashboard without saving anything —
   WordPress's own `network/edit.php` reads the target action from the

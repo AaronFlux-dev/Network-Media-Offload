@@ -47,7 +47,7 @@ final class LocalCleanupService
      * exactly what made `ExistingMediaPushService`'s preview need
      * caching in the first place.
      *
-     * @return array<int, array{id: int, label: string, detail: string}>
+     * @return array<int, array{id: int, label: string, type: string, detail: string}>
      */
     public function candidates(int $blogId): array
     {
@@ -64,7 +64,7 @@ final class LocalCleanupService
      * as `BulkPushService::candidates()`'s "already offloaded" count).
      *
      * @param array<int, int> $attachmentIds
-     * @return array{candidates: array<int, array{id: int, label: string, detail: string}>, skipped: int}
+     * @return array{candidates: array<int, array{id: int, label: string, type: string, detail: string}>, skipped: int}
      */
     public function candidatesFromSelection(int $blogId, array $attachmentIds): array
     {
@@ -143,7 +143,7 @@ final class LocalCleanupService
 
     /**
      * @param array<int, int> $attachmentIds
-     * @return array<int, array{id: int, label: string, detail: string}>
+     * @return array<int, array{id: int, label: string, type: string, detail: string}>
      */
     private function candidatesFromIds(int $blogId, array $attachmentIds): array
     {
@@ -158,6 +158,7 @@ final class LocalCleanupService
                 $result[] = [
                     'id' => $attachmentId,
                     'label' => get_the_title($attachmentId) ?: ('#' . $attachmentId),
+                    'type' => AttachmentFiles::typeLabel($attachmentId),
                     'detail' => size_format($bytes),
                 ];
             }

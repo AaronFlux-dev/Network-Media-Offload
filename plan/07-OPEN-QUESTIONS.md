@@ -1102,3 +1102,35 @@ together) — both completed correctly. All disposable test attachments
 and their real bucket objects were deleted afterward. Full PHPUnit
 suite (32 tests) and a full `php -l`/`node --check` sweep of every
 source file stayed green throughout.
+
+**39. Arbitrary `[width, height]` image-size URL rewriting.** The
+original Phase 2 call in #16 deliberately deferred arbitrary array
+sizes and `srcset`; `srcset` was later fixed, leaving array sizes as
+the remaining serving gap. Decided directly as a post-Phase-5
+follow-up: `AttachmentUrlResolver::filterImageDownsize()` now asks
+WordPress's own `image_get_intermediate_size()` which existing
+intermediate file matches the requested array size, then resolves that
+relative path through the same verified `network_media_object_files`
+row lookup as named sizes. The plugin does not duplicate WordPress's
+candidate-selection algorithm.
+
+One safety edge came with this: if the local original is gone and a
+matching derivative has no verified remote row, returning the default
+lets WordPress build a guessed bucket URL by taking the verified
+original URL and swapping the filename. That guessed URL may happen to
+match the real object key, but it bypasses this plugin's "verify
+before trust" rule. Fixed in the same resolver path: when the local
+original is gone, an unresolved derivative now serves a still-local
+derivative if it exists, otherwise falls back to the verified original
+URL with constrained display dimensions. It does not trust a guessed
+remote derivative URL.
+
+**40. File type in bulk-action confirmation tables.** Requested
+directly after the shared review-table popup was already in place.
+Decided: every confirmation table keeps the same structure through
+the shared `NMOBulkPopup` renderer and gains a middle "File type"
+column, populated by each candidate provider through the existing
+attachment-file helper instead of each service formatting MIME types
+differently. The column is shown for push existing media, retry
+failed files, free local disk space, the Media Library bulk push, and
+the Media Library remove-local-copy bulk action.

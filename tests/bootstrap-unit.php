@@ -56,4 +56,24 @@ if (! function_exists('__')) {
     }
 }
 
+if (! function_exists('trailingslashit')) {
+    function trailingslashit($value)
+    {
+        return rtrim((string) $value, '/\\') . '/';
+    }
+}
+
+if (! function_exists('image_get_intermediate_size')) {
+    function image_get_intermediate_size($post_id, $size = 'thumbnail')
+    {
+        global $__nmo_test_intermediate_sizes;
+
+        $key = is_array($size)
+            ? 'array:' . implode('x', array_map('intval', $size))
+            : (string) $size;
+
+        return $__nmo_test_intermediate_sizes[(int) $post_id][$key] ?? false;
+    }
+}
+
 require dirname(__DIR__) . '/vendor/autoload.php';

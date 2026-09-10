@@ -16,6 +16,33 @@ if (! defined('ABSPATH')) {
  */
 final class AttachmentFiles
 {
+    public static function typeLabel(int $attachmentId): string
+    {
+        $mimeType = get_post_mime_type($attachmentId);
+
+        if (is_string($mimeType) && $mimeType !== '') {
+            return $mimeType;
+        }
+
+        $relativePath = AttachmentRelativePath::original($attachmentId);
+
+        if ($relativePath === null) {
+            return __('Unknown', 'network-media-offload');
+        }
+
+        $fileType = wp_check_filetype(wp_basename($relativePath));
+
+        if (is_array($fileType) && ! empty($fileType['type']) && is_string($fileType['type'])) {
+            return $fileType['type'];
+        }
+
+        if (is_array($fileType) && ! empty($fileType['ext']) && is_string($fileType['ext'])) {
+            return strtoupper($fileType['ext']);
+        }
+
+        return __('Unknown', 'network-media-offload');
+    }
+
     /**
      * A cheap existence check for just the original file — used
      * anywhere that only needs to know "is there still a local copy,"

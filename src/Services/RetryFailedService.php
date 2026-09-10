@@ -6,6 +6,7 @@ namespace NetworkMediaOffload\Services;
 
 use NetworkMediaOffload\Persistence\MediaObject;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Support\AttachmentFiles;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -36,7 +37,7 @@ final class RetryFailedService
      * whatever `findFailedForSite()` list they already loaded for the
      * "Needs attention" table instead of calling this again.
      *
-     * @return array<int, array{id: int, label: string, detail: string}>
+     * @return array<int, array{id: int, label: string, type: string, detail: string}>
      */
     public function candidates(int $blogId): array
     {
@@ -44,6 +45,7 @@ final class RetryFailedService
             static fn (MediaObject $mediaObject): array => [
                 'id' => $mediaObject->attachmentId,
                 'label' => get_the_title($mediaObject->attachmentId) ?: ('#' . $mediaObject->attachmentId),
+                'type' => AttachmentFiles::typeLabel($mediaObject->attachmentId),
                 'detail' => (string) $mediaObject->lastErrorMessage,
             ],
             $this->objects->findFailedForSite($blogId)
