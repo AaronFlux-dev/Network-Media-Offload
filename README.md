@@ -169,6 +169,11 @@ and two settings the site's own admin controls:
   doesn't disable manual pushing (the row action, Bulk Actions, Retry,
   and "push existing media" below all still work) — it only stops new
   uploads from being queued automatically.
+- **Rewrite embedded uploads links** — on/off for frontend rendered
+  content that contains direct `/wp-content/uploads/` links. It does
+  not run in wp-admin, AJAX, REST, or Elementor editor/preview
+  contexts, and it does not disable the normal WordPress attachment URL
+  serving for already-offloaded media.
 
 **Push existing media to bucket** pushes everything on the site not
 yet offloaded, through the same job queue Phase 3 built — not a
@@ -201,6 +206,19 @@ retroactively, both never touching the bucket copy either way:
   anything in the selection that isn't offloaded yet or already has no
   local copy is excluded automatically.
 
+### One-off repair scripts
+
+The plugin does not expose a general WP-CLI command surface, but the
+`scripts/` directory contains targeted `wp eval-file` repairs for
+specific site issues. They are dry-run first by default.
+
+`scripts/repair-elementor-bucket-upload-links.php` scans Elementor's
+`_elementor_data` for verified bucket URLs produced by this plugin and
+maps them back to root-relative uploads URLs, for example
+`/wp-content/uploads/2026/03/test.txt`. Run it with `blog-id=<id>`
+and optionally `post-id=<id>` to inspect the affected posts; add
+`execute` only after the dry run shows the expected changes.
+
 ### Deleting this plugin
 
 By default, deleting the plugin through wp-admin leaves every setting
@@ -221,4 +239,4 @@ only this plugin's own local settings and offload history.
 
 See [`plan/00-OVERVIEW.md`](plan/00-OVERVIEW.md) for what's
 deliberately out of scope (migration between buckets, reconciliation,
-WP-CLI, REST API, private/signed media, and so on).
+general WP-CLI commands, REST API, private/signed media, and so on).

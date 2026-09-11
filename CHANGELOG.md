@@ -9,6 +9,9 @@ logged and when.
 
 ### Added
 - Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
+  script for Elementor button/link settings that had already saved
+  bucket URLs into `_elementor_data`.
+- Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
   script for the specific `2025/09/Icon-2.svg` object-key collision
   case.
 - Technical plan drafted (`plan/`), covering architecture, data model,
@@ -272,6 +275,14 @@ logged and when.
   the review popup" logic. See `plan/07-OPEN-QUESTIONS.md` #37.
 
 ### Fixed
+- Post-Phase-5: embedded uploads URL rewriting no longer runs in
+  admin, AJAX, REST, or Elementor editor/preview contexts, preventing
+  bucket URLs from being saved back into editor data.
+- Post-Phase-5: direct `/wp-content/uploads/` URLs embedded in post
+  content, text widgets, Elementor-rendered content, and escaped inline
+  JS/JSON strings are rewritten at render time when the exact media
+  file is verified offloaded and the local copy is gone; site admins
+  can disable this broad content rewrite with a per-site setting.
 - Post-Phase-5: Elementor Icon and Icon Box widgets can render
   uploaded SVG icons after retention removes the local file; the
   resolver now supplies Elementor's inline SVG metadata from the

@@ -102,6 +102,15 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
             <p class="description"><?php esc_html_e('Turning this off does not affect files already offloaded — new uploads just won\'t be pushed automatically.', 'network-media-offload'); ?></p>
         </fieldset>
 
+        <h2><?php esc_html_e('Serving', 'network-media-offload'); ?></h2>
+        <fieldset>
+            <label>
+                <input type="checkbox" name="rewrite_embedded_upload_urls" value="1" <?php checked($siteSettings->rewriteEmbeddedUploadUrls); ?>>
+                <?php esc_html_e('Rewrite embedded uploads links', 'network-media-offload'); ?>
+            </label>
+            <p class="description"><?php esc_html_e('Replace direct /wp-content/uploads/ links in rendered page content with verified bucket URLs after the local file has been removed.', 'network-media-offload'); ?></p>
+        </fieldset>
+
         <?php submit_button(__('Save Changes', 'network-media-offload')); ?>
     </form>
 

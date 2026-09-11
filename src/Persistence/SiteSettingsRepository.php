@@ -11,8 +11,9 @@ if (! defined('ABSPATH')) {
 /**
  * Reads/writes per-site rows. `dedicated_bucket_name`/
  * `dedicated_delivery_domain` are network-admin-only fields (Phase 1);
- * `retention_policy`/`enabled` are the site-admin-editable fields
- * Phase 4's per-site screen adds an editing UI for.
+ * `retention_policy`/`enabled`/`rewrite_embedded_upload_urls` are the
+ * site-admin-editable fields Phase 4's per-site screen adds an
+ * editing UI for.
  */
 final class SiteSettingsRepository
 {
@@ -78,14 +79,19 @@ final class SiteSettingsRepository
         ], ['%d', '%s', '%s', '%s']);
     }
 
-    public function saveSiteAdminSettings(int $blogId, string $retentionPolicy, bool $enabled): void
-    {
+    public function saveSiteAdminSettings(
+        int $blogId,
+        string $retentionPolicy,
+        bool $enabled,
+        bool $rewriteEmbeddedUploadUrls
+    ): void {
         $this->upsertOnUniqueKey(Tables::siteSettings(), [
             'blog_id' => $blogId,
             'retention_policy' => $retentionPolicy,
             'enabled' => $enabled ? 1 : 0,
+            'rewrite_embedded_upload_urls' => $rewriteEmbeddedUploadUrls ? 1 : 0,
             'updated_at' => current_time('mysql'),
-        ], ['%d', '%s', '%d', '%s']);
+        ], ['%d', '%s', '%d', '%d', '%s']);
     }
 
     /**
@@ -110,7 +116,8 @@ final class SiteSettingsRepository
             dedicatedBucketName: (string) $row['dedicated_bucket_name'],
             dedicatedDeliveryDomain: $row['dedicated_delivery_domain'] !== null ? (string) $row['dedicated_delivery_domain'] : null,
             retentionPolicy: (string) $row['retention_policy'],
-            enabled: (bool) $row['enabled']
+            enabled: (bool) $row['enabled'],
+            rewriteEmbeddedUploadUrls: (bool) $row['rewrite_embedded_upload_urls']
         );
     }
 }

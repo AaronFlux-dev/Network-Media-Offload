@@ -114,6 +114,13 @@ the top level of every site's admin menu)
   local space it uses — before removing whatever's still checked. The
   bucket copy is never touched by this. See
   `plan/07-OPEN-QUESTIONS.md` #36.
+- **Serving** section: a default-on **Rewrite embedded uploads links**
+  checkbox. This controls only the broad public rendered-content scan
+  for literal `/wp-content/uploads/` links described in
+  `plan/07-OPEN-QUESTIONS.md` #42; it does not run in admin, AJAX,
+  REST, or Elementor editor/preview contexts. The normal WordPress
+  attachment URL filters and Elementor SVG metadata fix remain active
+  serving behavior for offloaded media.
 
 All three share one implementation: a single review-table-then-
 progress-popup component (`assets/admin-bulk-action-popup.js`) and a

@@ -29,6 +29,9 @@ Offload):
   local files after verified upload** (your call: site admins choose
   this for themselves).
 - On/off toggle: pause automatic offloading for this site.
+- Serving toggle: rewrite embedded `/wp-content/uploads/` links in
+  public rendered content after local files are removed; the scan does
+  not run in admin, AJAX, REST, or Elementor editor/preview contexts.
 - Status of this site's media (counts by state) and the "push
   existing media" action (see `04-UPLOAD-AND-QUEUE-FLOW.md`).
 

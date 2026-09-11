@@ -203,8 +203,9 @@ final class SiteSettingsController
             : $requestedRetention;
 
         $enabled = ! empty($_POST['enabled']);
+        $rewriteEmbeddedUploadUrls = ! empty($_POST['rewrite_embedded_upload_urls']);
 
-        $this->siteSettings->saveSiteAdminSettings($blogId, $retentionPolicy, $enabled);
+        $this->siteSettings->saveSiteAdminSettings($blogId, $retentionPolicy, $enabled, $rewriteEmbeddedUploadUrls);
 
         // A submenu of a real WP core admin file (registerMenu() below
         // uses 'upload.php', not a plugin-owned top-level slug) is

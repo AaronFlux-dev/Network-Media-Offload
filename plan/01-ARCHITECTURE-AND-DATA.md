@@ -89,6 +89,7 @@ dedicated_bucket_name    (set by network admin, only used in 'dedicated' mode)
 dedicated_delivery_domain (nullable, network admin only, only used in 'dedicated' mode)
 retention_policy         ('keep_permanently' | 'remove_after_verified')
 enabled                  (bool — site admin can pause offloading for their own site)
+rewrite_embedded_upload_urls (bool — site admin can disable broad rendered-content URL rewriting)
 updated_at
 ```
 
@@ -97,7 +98,8 @@ Unique on `blog_id`.
 Who can edit what:
 - `dedicated_bucket_name`, `dedicated_delivery_domain` — network admin
   only.
-- `retention_policy`, `enabled` — site admin, for their own site.
+- `retention_policy`, `enabled`, `rewrite_embedded_upload_urls` — site
+  admin, for their own site.
 
 `dedicated_delivery_domain` is the dedicated-mode equivalent of
 `shared_delivery_domain` above — `null` means "use the DigitalOcean-

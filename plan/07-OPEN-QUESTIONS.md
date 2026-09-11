@@ -1153,3 +1153,37 @@ bucket URL server-side and returns the SVG body for Elementor to
 sanitize through its normal `Svg::get_inline_svg()` path. Normal
 attachment URLs, images, non-SVG media, and unrelated post meta are
 unchanged.
+
+**42. Direct uploads URLs embedded in page content.** Direct links to
+Media Library files placed into page content, text widgets, Elementor
+rendered content, or inline JavaScript strings bypass
+`wp_get_attachment_url()`, `image_downsize()`, and `srcset` filters.
+After local retention removes the file, those raw
+`wp-content/uploads/...` URLs can 404 even though the corresponding
+bucket object is verified and public.
+
+Decided: keep this in `AttachmentUrlResolver`, which already owns
+frontend render-time serving from verified offload rows. It filters
+public rendered content strings and looks for the literal
+`/wp-content/uploads/` marker, so absolute URLs, protocol-relative
+URLs, root-relative URLs, and slash-escaped JS strings all use the
+same path extraction. Each candidate URL is converted back to an
+uploads-relative path and resolved through a repository lookup for a
+verified current `network_media_object_files` row on the current blog.
+If the row is missing, not verified, not current, belongs to another
+blog, or the local file still exists, the original URL is left
+untouched. Query strings and hash fragments are preserved. The
+behavior is controlled by a default-on per-site setting, **Rewrite
+embedded uploads links**, so unusual sites can opt out of the broad
+content-string scan without disabling the core attachment URL filters
+or Elementor SVG metadata fallback.
+
+Follow-up fix: the same broad string rewrite must not run in admin,
+AJAX, REST, or Elementor editor/preview contexts. WordPress and
+Elementor editors can save their current editor state back to post
+content or `_elementor_data`; if a button/link value is rewritten while
+the editor is open, the bucket URL becomes stored content instead of
+render-time output. A dry-run-by-default repair script,
+`scripts/repair-elementor-bucket-upload-links.php`, handles already-
+contaminated Elementor JSON by mapping this plugin's tracked verified
+bucket URLs back to root-relative uploads URLs.

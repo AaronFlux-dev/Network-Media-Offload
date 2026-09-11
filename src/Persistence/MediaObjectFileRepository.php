@@ -90,6 +90,25 @@ final class MediaObjectFileRepository
         return $row === null ? null : $this->fromRow($row);
     }
 
+    public function findVerifiedCurrentByRelativePath(int $blogId, string $relativeLocalPath): ?MediaObjectFile
+    {
+        global $wpdb;
+
+        $row = $wpdb->get_row($wpdb->prepare(
+            'SELECT f.* FROM ' . Tables::objectFiles() . ' f
+             JOIN ' . Tables::objects() . " o ON o.id = f.media_object_id AND o.current_revision = f.revision
+             WHERE o.blog_id = %d
+               AND o.status = 'offloaded'
+               AND f.relative_local_path = %s
+               AND f.status = 'verified'
+             LIMIT 1",
+            $blogId,
+            $relativeLocalPath
+        ), ARRAY_A);
+
+        return $row === null ? null : $this->fromRow($row);
+    }
+
     /**
      * Finds the existing row for this exact physical file (by
      * revision + relative path) or creates one as `pending` —

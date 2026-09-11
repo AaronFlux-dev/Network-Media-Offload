@@ -82,6 +82,13 @@ namespace NetworkMediaOffload\Support {
     }
 }
 
+namespace Elementor {
+    final class Plugin
+    {
+        public static $instance = null;
+    }
+}
+
 namespace NetworkMediaOffload\Tests\Unit {
     use NetworkMediaOffload\Services\AttachmentUrlResolver;
     use PHPUnit\Framework\TestCase;
@@ -97,12 +104,20 @@ namespace NetworkMediaOffload\Tests\Unit {
             global $__nmo_test_existing_files;
             global $__nmo_test_remote_gets;
             global $__nmo_test_remote_responses;
+            global $__nmo_test_site_settings_row;
+            global $__nmo_test_is_admin;
+            global $__nmo_test_wp_doing_ajax;
+            global $__nmo_test_wp_is_serving_rest_request;
 
             $wpdb = new class {
                 public string $base_prefix = 'wp_';
+                /** @var array<int, mixed> */
+                public array $lastPrepareArgs = [];
 
                 public function prepare(string $query, ...$args): string
                 {
+                    $this->lastPrepareArgs = $args;
+
                     return $query;
                 }
 
@@ -122,7 +137,19 @@ namespace NetworkMediaOffload\Tests\Unit {
                         ];
                     }
 
+                    if (str_contains($query, 'network_media_site_settings')) {
+                        global $__nmo_test_site_settings_row;
+
+                        return $__nmo_test_site_settings_row;
+                    }
+
                     if (str_contains($query, 'network_media_object_files')) {
+                        $relativePath = end($this->lastPrepareArgs);
+
+                        if ($relativePath !== '2025/09/icon.svg') {
+                            return null;
+                        }
+
                         return [
                             'id' => 22,
                             'media_object_id' => 11,
@@ -143,6 +170,10 @@ namespace NetworkMediaOffload\Tests\Unit {
                     }
 
                     if (str_contains($query, 'network_media_objects')) {
+                        if (($this->lastPrepareArgs[1] ?? null) !== 42) {
+                            return null;
+                        }
+
                         return [
                             'id' => 11,
                             'blog_id' => 7,
@@ -172,12 +203,17 @@ namespace NetworkMediaOffload\Tests\Unit {
             ];
             $__nmo_test_existing_files = [];
             $__nmo_test_remote_gets = [];
+            $__nmo_test_site_settings_row = null;
             $__nmo_test_remote_responses = [
                 'https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg' => [
                     'response' => ['code' => 200],
                     'body' => '<svg viewBox="0 0 10 10"><path d="M0 0h10v10z"/></svg>',
                 ],
             ];
+            $__nmo_test_is_admin = false;
+            $__nmo_test_wp_doing_ajax = false;
+            $__nmo_test_wp_is_serving_rest_request = false;
+            \Elementor\Plugin::$instance = null;
         }
 
         protected function tearDown(): void
@@ -188,6 +224,10 @@ namespace NetworkMediaOffload\Tests\Unit {
             global $__nmo_test_existing_files;
             global $__nmo_test_remote_gets;
             global $__nmo_test_remote_responses;
+            global $__nmo_test_site_settings_row;
+            global $__nmo_test_is_admin;
+            global $__nmo_test_wp_doing_ajax;
+            global $__nmo_test_wp_is_serving_rest_request;
 
             $__nmo_test_attachment_metadata = [];
             $__nmo_test_attachment_mime_types = [];
@@ -195,6 +235,11 @@ namespace NetworkMediaOffload\Tests\Unit {
             $__nmo_test_existing_files = [];
             $__nmo_test_remote_gets = [];
             $__nmo_test_remote_responses = [];
+            $__nmo_test_site_settings_row = null;
+            $__nmo_test_is_admin = false;
+            $__nmo_test_wp_doing_ajax = false;
+            $__nmo_test_wp_is_serving_rest_request = false;
+            \Elementor\Plugin::$instance = null;
         }
 
         public function test_elementor_inline_svg_meta_is_loaded_from_verified_offloaded_svg(): void
@@ -245,6 +290,154 @@ namespace NetworkMediaOffload\Tests\Unit {
 
             $this->assertNull($value);
             $this->assertSame([], $__nmo_test_remote_gets);
+        }
+
+        public function test_content_uploads_urls_are_rewritten_to_verified_offloaded_urls(): void
+        {
+            $content = '<a href="http://spaces-sync.local/wp-content/uploads/2025/09/icon.svg?download=1">Download</a>'
+                . '<script>const icon = "http://spaces-sync.local/wp-content/uploads/2025/09/icon.svg";</script>';
+
+            $rewritten = (new AttachmentUrlResolver())->filterContent($content);
+
+            $this->assertSame(
+                '<a href="https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg?download=1">Download</a>'
+                . '<script>const icon = "https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg";</script>',
+                $rewritten
+            );
+        }
+
+        public function test_root_relative_uploads_urls_are_rewritten(): void
+        {
+            $content = '<a href="/wp-content/uploads/2025/09/icon.svg#download">Download</a>';
+
+            $this->assertSame(
+                '<a href="https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg#download">Download</a>',
+                (new AttachmentUrlResolver())->filterContent($content)
+            );
+        }
+
+        public function test_absolute_uploads_urls_do_not_need_to_match_current_domain(): void
+        {
+            $content = '<a href="https://cdn.example.test/site/wp-content/uploads/2025/09/icon.svg">Download</a>';
+
+            $this->assertSame(
+                '<a href="https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg">Download</a>',
+                (new AttachmentUrlResolver())->filterContent($content)
+            );
+        }
+
+        public function test_escaped_javascript_uploads_urls_are_rewritten(): void
+        {
+            $content = '<script>const icon = "http:\/\/spaces-sync.local\/wp-content\/uploads\/2025\/09\/icon.svg?download=1";</script>';
+
+            $rewritten = (new AttachmentUrlResolver())->filterContent($content);
+
+            $this->assertSame(
+                '<script>const icon = "https:\/\/media-bucket.nyc3.digitaloceanspaces.com\/sites\/7\/uploads\/2025\/09\/icon.svg?download=1";</script>',
+                $rewritten
+            );
+        }
+
+        public function test_content_uploads_urls_are_left_alone_while_local_file_exists(): void
+        {
+            global $__nmo_test_existing_files;
+
+            $__nmo_test_existing_files = [
+                'C:/site/app/public/wp-content/uploads/2025/09/icon.svg',
+            ];
+
+            $content = '<a href="http://spaces-sync.local/wp-content/uploads/2025/09/icon.svg">Download</a>';
+
+            $this->assertSame($content, (new AttachmentUrlResolver())->filterContent($content));
+        }
+
+        public function test_content_uploads_urls_are_left_alone_when_setting_is_disabled(): void
+        {
+            global $__nmo_test_site_settings_row;
+
+            $__nmo_test_site_settings_row = [
+                'blog_id' => 7,
+                'dedicated_bucket_name' => '',
+                'dedicated_delivery_domain' => null,
+                'retention_policy' => 'remove_after_verified',
+                'enabled' => 1,
+                'rewrite_embedded_upload_urls' => 0,
+            ];
+
+            $content = '<a href="/wp-content/uploads/2025/09/icon.svg">Download</a>';
+
+            $this->assertSame($content, (new AttachmentUrlResolver())->filterContent($content));
+        }
+
+        public function test_content_uploads_urls_are_left_alone_in_admin_context(): void
+        {
+            global $__nmo_test_is_admin;
+
+            $__nmo_test_is_admin = true;
+
+            $content = '<a href="/wp-content/uploads/2025/09/icon.svg">Download</a>';
+
+            $this->assertSame($content, (new AttachmentUrlResolver())->filterContent($content));
+        }
+
+        public function test_content_uploads_urls_are_left_alone_during_ajax(): void
+        {
+            global $__nmo_test_wp_doing_ajax;
+
+            $__nmo_test_wp_doing_ajax = true;
+
+            $content = '<a href="/wp-content/uploads/2025/09/icon.svg">Download</a>';
+
+            $this->assertSame($content, (new AttachmentUrlResolver())->filterContent($content));
+        }
+
+        public function test_content_uploads_urls_are_left_alone_during_rest_request(): void
+        {
+            global $__nmo_test_wp_is_serving_rest_request;
+
+            $__nmo_test_wp_is_serving_rest_request = true;
+
+            $content = '<a href="/wp-content/uploads/2025/09/icon.svg">Download</a>';
+
+            $this->assertSame($content, (new AttachmentUrlResolver())->filterContent($content));
+        }
+
+        public function test_content_uploads_urls_are_left_alone_in_elementor_editor_context(): void
+        {
+            \Elementor\Plugin::$instance = (object) [
+                'editor' => new class {
+                    public function is_edit_mode(): bool
+                    {
+                        return true;
+                    }
+                },
+            ];
+
+            $content = '<a href="/wp-content/uploads/2025/09/icon.svg">Download</a>';
+
+            $this->assertSame($content, (new AttachmentUrlResolver())->filterContent($content));
+        }
+
+        public function test_content_uploads_urls_are_left_alone_in_elementor_preview_context(): void
+        {
+            \Elementor\Plugin::$instance = (object) [
+                'editor' => new class {
+                    public function is_edit_mode(): bool
+                    {
+                        return false;
+                    }
+                },
+                'preview' => new class {
+                    public function is_preview_mode(): bool
+                    {
+                        return true;
+                    }
+                },
+            ];
+
+            $content = '<a href="/wp-content/uploads/2025/09/icon.svg">Download</a>';
+
+            $this->assertSame($content, (new AttachmentUrlResolver())->filterContent($content));
         }
     }
 }

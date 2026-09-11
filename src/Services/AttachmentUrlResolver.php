@@ -7,6 +7,7 @@ namespace NetworkMediaOffload\Services;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Storage\DeliveryUrl;
 use NetworkMediaOffload\Support\AttachmentRelativePath;
 
@@ -27,7 +28,8 @@ final class AttachmentUrlResolver
     public function __construct(
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
-        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository()
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository(),
+        private readonly SiteSettingsRepository $siteSettings = new SiteSettingsRepository()
     ) {
     }
 
@@ -37,6 +39,10 @@ final class AttachmentUrlResolver
         add_filter('image_downsize', [$this, 'filterImageDownsize'], 10, 3);
         add_filter('wp_calculate_image_srcset', [$this, 'filterSrcset'], 10, 5);
         add_filter('get_post_metadata', [$this, 'filterElementorInlineSvgMeta'], 10, 5);
+        add_filter('the_content', [$this, 'filterContent'], 100);
+        add_filter('widget_text', [$this, 'filterContent'], 100);
+        add_filter('widget_text_content', [$this, 'filterContent'], 100);
+        add_filter('elementor/frontend/the_content', [$this, 'filterContent'], 100);
     }
 
     public function filterAttachmentUrl(string $url, int $attachmentId): string
@@ -157,6 +163,89 @@ final class AttachmentUrlResolver
         return $sources;
     }
 
+    public function filterContent(string $content): string
+    {
+        if ($content === '') {
+            return $content;
+        }
+
+        if (! $this->shouldRewriteContentUrls()) {
+            return $content;
+        }
+
+        $content = $this->replaceContentUrls($content, false);
+        $content = $this->replaceContentUrls($content, true);
+
+        return $content;
+    }
+
+    private function shouldRewriteContentUrls(): bool
+    {
+        if (! $this->siteSettings->get(get_current_blog_id())->rewriteEmbeddedUploadUrls) {
+            return false;
+        }
+
+        if (function_exists('is_admin') && is_admin()) {
+            return false;
+        }
+
+        if (function_exists('wp_doing_ajax') && wp_doing_ajax()) {
+            return false;
+        }
+
+        if ($this->isRestRequest()) {
+            return false;
+        }
+
+        if ($this->isElementorEditorContext()) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function isRestRequest(): bool
+    {
+        if (function_exists('wp_is_serving_rest_request') && wp_is_serving_rest_request()) {
+            return true;
+        }
+
+        return defined('REST_REQUEST') && REST_REQUEST;
+    }
+
+    private function isElementorEditorContext(): bool
+    {
+        if (! class_exists('\Elementor\Plugin')) {
+            return false;
+        }
+
+        $plugin = \Elementor\Plugin::$instance ?? null;
+
+        if (! is_object($plugin)) {
+            return false;
+        }
+
+        if (isset($plugin->editor)
+            && is_object($plugin->editor)
+            && method_exists($plugin->editor, 'is_edit_mode')
+            && $plugin->editor->is_edit_mode()
+        ) {
+            return true;
+        }
+
+        if (! isset($plugin->preview) || ! is_object($plugin->preview)) {
+            return false;
+        }
+
+        foreach (['is_preview_mode', 'is_preview'] as $method) {
+            if (method_exists($plugin->preview, $method) && $plugin->preview->{$method}()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Elementor's uploaded-SVG icon renderer inlines `_elementor_inline_svg`
      * first, then falls back to `get_attached_file()` + `file_exists()`.
@@ -253,6 +342,69 @@ final class AttachmentUrlResolver
         if (function_exists('update_post_meta')) {
             update_post_meta($attachmentId, self::ELEMENTOR_INLINE_SVG_META_KEY, $svg);
         }
+    }
+
+    private function replaceContentUrls(string $content, bool $slashesEscaped): string
+    {
+        $uploadsMarker = $slashesEscaped ? '\/wp-content\/uploads\/' : '/wp-content/uploads/';
+
+        if (! str_contains($content, $uploadsMarker)) {
+            return $content;
+        }
+
+        $boundary = '(?<![A-Za-z0-9._~:\/?\#\[\]@!$&()*+,;=%-])';
+        $origin = $slashesEscaped
+            ? '(?:(?:https?:)?\\\\/\\\\/[^"\'<>\s]*?)?'
+            : '(?:(?:https?:)?//[^"\'<>\s]*?)?';
+        $pattern = '#' . $boundary . '(?P<url>' . $origin . preg_quote($uploadsMarker, '#') . '(?P<path>[^"\'<>\s]+))#';
+
+        return (string) preg_replace_callback($pattern, function (array $matches) use ($slashesEscaped): string {
+            [$relativePath, $suffix] = $this->splitMatchedUrlPath($matches['path'], $slashesEscaped);
+            $resolvedUrl = $this->resolveRelativePath($relativePath);
+
+            if ($resolvedUrl === null) {
+                return $matches['url'];
+            }
+
+            return ($slashesEscaped ? str_replace('/', '\/', $resolvedUrl) : $resolvedUrl) . $suffix;
+        }, $content);
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     */
+    private function splitMatchedUrlPath(string $matchedPath, bool $slashesEscaped): array
+    {
+        $path = $slashesEscaped ? str_replace('\/', '/', $matchedPath) : $matchedPath;
+        $suffixOffset = strcspn($path, '?#');
+        $relativePath = substr($path, 0, $suffixOffset);
+        $suffix = substr($path, $suffixOffset);
+
+        if ($slashesEscaped) {
+            $suffix = str_replace('/', '\/', $suffix);
+        }
+
+        return [ltrim(str_replace('\\', '/', rawurldecode($relativePath)), '/'), $suffix];
+    }
+
+    private function resolveRelativePath(string $relativeLocalPath): ?string
+    {
+        if ($relativeLocalPath === '') {
+            return null;
+        }
+
+        $fileRow = $this->objectFiles->findVerifiedCurrentByRelativePath(get_current_blog_id(), $relativeLocalPath);
+
+        if ($fileRow === null || $this->hasLocalFile($relativeLocalPath)) {
+            return null;
+        }
+
+        return DeliveryUrl::build(
+            $fileRow->bucketName,
+            $this->networkSettings->get()->region,
+            $fileRow->deliveryDomain,
+            $fileRow->objectKey
+        );
     }
 
     /**

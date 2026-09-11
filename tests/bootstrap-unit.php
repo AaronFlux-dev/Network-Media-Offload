@@ -74,6 +74,33 @@ if (! function_exists('trailingslashit')) {
     }
 }
 
+if (! function_exists('is_admin')) {
+    function is_admin()
+    {
+        global $__nmo_test_is_admin;
+
+        return (bool) ($__nmo_test_is_admin ?? false);
+    }
+}
+
+if (! function_exists('wp_doing_ajax')) {
+    function wp_doing_ajax()
+    {
+        global $__nmo_test_wp_doing_ajax;
+
+        return (bool) ($__nmo_test_wp_doing_ajax ?? false);
+    }
+}
+
+if (! function_exists('wp_is_serving_rest_request')) {
+    function wp_is_serving_rest_request()
+    {
+        global $__nmo_test_wp_is_serving_rest_request;
+
+        return (bool) ($__nmo_test_wp_is_serving_rest_request ?? false);
+    }
+}
+
 if (! function_exists('image_get_intermediate_size')) {
     function image_get_intermediate_size($post_id, $size = 'thumbnail')
     {

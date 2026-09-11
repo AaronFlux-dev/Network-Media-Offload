@@ -17,7 +17,7 @@ if (! defined('ABSPATH')) {
  */
 final class Schema
 {
-    public const DB_VERSION = '1.7.0';
+    public const DB_VERSION = '1.8.0';
     // Public: uninstall.php needs this to clean up the option when the
     // network admin has opted in to removing all plugin data.
     public const DB_VERSION_OPTION = 'network_media_offload_db_version';
@@ -359,6 +359,7 @@ final class Schema
             dedicated_delivery_domain VARCHAR(255) NULL,
             retention_policy VARCHAR(30) NOT NULL DEFAULT 'keep_permanently',
             enabled TINYINT(1) NOT NULL DEFAULT 1,
+            rewrite_embedded_upload_urls TINYINT(1) NOT NULL DEFAULT 1,
             updated_at DATETIME NULL,
             PRIMARY KEY  (id),
             UNIQUE KEY blog_id (blog_id)

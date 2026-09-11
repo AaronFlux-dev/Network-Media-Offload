@@ -15,7 +15,8 @@ final class SiteSettings
         public readonly string $dedicatedBucketName = '',
         public readonly ?string $dedicatedDeliveryDomain = null,
         public readonly string $retentionPolicy = 'keep_permanently',
-        public readonly bool $enabled = true
+        public readonly bool $enabled = true,
+        public readonly bool $rewriteEmbeddedUploadUrls = true
     ) {
     }
 }
