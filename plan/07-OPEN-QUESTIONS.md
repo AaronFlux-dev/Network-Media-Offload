@@ -1134,3 +1134,22 @@ attachment-file helper instead of each service formatting MIME types
 differently. The column is shown for push existing media, retry
 failed files, free local disk space, the Media Library bulk push, and
 the Media Library remove-local-copy bulk action.
+
+**41. Elementor uploaded SVG icons after local retention.** Elementor's
+Icon and Icon Box widgets render uploaded SVG icons through
+`Icons_Manager::render_uploaded_svg_icon()`, which calls
+`Svg::get_inline_svg($attachment_id)`. That method reads
+`_elementor_inline_svg` first, then falls back to `get_attached_file()`
+and `file_exists()`. Once this plugin has safely removed the local SVG,
+Elementor can return an empty icon even though the verified bucket URL
+is public and the Media Library attachment box shows it correctly.
+
+Decided: keep this in the existing render-time resolver rather than a
+new integration layer. `AttachmentUrlResolver` now filters only
+Elementor's exact `_elementor_inline_svg` post-meta lookup, only for
+SVG attachments, only when the local file is gone and the matching
+`network_media_object_files` row is verified. It fetches the public
+bucket URL server-side and returns the SVG body for Elementor to
+sanitize through its normal `Svg::get_inline_svg()` path. Normal
+attachment URLs, images, non-SVG media, and unrelated post meta are
+unchanged.

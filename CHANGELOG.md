@@ -272,6 +272,10 @@ logged and when.
   the review popup" logic. See `plan/07-OPEN-QUESTIONS.md` #37.
 
 ### Fixed
+- Post-Phase-5: Elementor Icon and Icon Box widgets can render
+  uploaded SVG icons after retention removes the local file; the
+  resolver now supplies Elementor's inline SVG metadata from the
+  verified offloaded object.
 - Post-Phase-5: the shared bulk-action popup no longer shows an
   empty third footer button in the review step, and terminal progress
   states now show a single Close action instead of leaving Stop visible

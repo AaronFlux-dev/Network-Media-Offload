@@ -14,6 +14,10 @@ if (! defined('ABSPATH')) {
     define('ABSPATH', __DIR__ . '/');
 }
 
+if (! defined('ARRAY_A')) {
+    define('ARRAY_A', 'ARRAY_A');
+}
+
 if (! function_exists('get_network_option')) {
     function get_network_option($network_id, $option, $default = false)
     {

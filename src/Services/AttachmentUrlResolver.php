@@ -22,6 +22,8 @@ if (! defined('ABSPATH')) {
  */
 final class AttachmentUrlResolver
 {
+    private const ELEMENTOR_INLINE_SVG_META_KEY = '_elementor_inline_svg';
+
     public function __construct(
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
@@ -34,6 +36,7 @@ final class AttachmentUrlResolver
         add_filter('wp_get_attachment_url', [$this, 'filterAttachmentUrl'], 10, 2);
         add_filter('image_downsize', [$this, 'filterImageDownsize'], 10, 3);
         add_filter('wp_calculate_image_srcset', [$this, 'filterSrcset'], 10, 5);
+        add_filter('get_post_metadata', [$this, 'filterElementorInlineSvgMeta'], 10, 5);
     }
 
     public function filterAttachmentUrl(string $url, int $attachmentId): string
@@ -152,6 +155,104 @@ final class AttachmentUrlResolver
         }
 
         return $sources;
+    }
+
+    /**
+     * Elementor's uploaded-SVG icon renderer inlines `_elementor_inline_svg`
+     * first, then falls back to `get_attached_file()` + `file_exists()`.
+     * Once retention has removed the local SVG, that fallback returns an
+     * empty icon even though the verified bucket object is public. Provide
+     * the same SVG contents only for Elementor's exact cache key.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    public function filterElementorInlineSvgMeta($value, int $attachmentId, string $metaKey, bool $single, string $metaType = 'post')
+    {
+        if ($value !== null || $metaType !== 'post' || ! $single || $metaKey !== self::ELEMENTOR_INLINE_SVG_META_KEY) {
+            return $value;
+        }
+
+        if (get_post_mime_type($attachmentId) !== 'image/svg+xml') {
+            return $value;
+        }
+
+        if ($this->storedElementorInlineSvgExists($attachmentId)) {
+            return $value;
+        }
+
+        $relativePath = AttachmentRelativePath::original($attachmentId);
+
+        if ($relativePath === null) {
+            return $value;
+        }
+
+        $url = $this->resolve($attachmentId, $relativePath);
+
+        if ($url === null) {
+            return $value;
+        }
+
+        $response = wp_remote_get($url, ['timeout' => 10]);
+
+        if (is_wp_error($response)) {
+            return $value;
+        }
+
+        $statusCode = (int) wp_remote_retrieve_response_code($response);
+
+        if ($statusCode < 200 || $statusCode >= 300) {
+            return $value;
+        }
+
+        $svg = wp_remote_retrieve_body($response);
+
+        if (! is_string($svg) || $svg === '' || stripos($svg, '<svg') === false) {
+            return $value;
+        }
+
+        $svg = $this->sanitizeElementorSvg($svg);
+
+        if ($svg === '') {
+            return $value;
+        }
+
+        $this->cacheElementorInlineSvg($attachmentId, $svg);
+
+        return $svg;
+    }
+
+    private function storedElementorInlineSvgExists(int $attachmentId): bool
+    {
+        if (! function_exists('remove_filter') || ! function_exists('add_filter') || ! function_exists('get_post_meta')) {
+            return false;
+        }
+
+        remove_filter('get_post_metadata', [$this, 'filterElementorInlineSvgMeta'], 10);
+
+        try {
+            return get_post_meta($attachmentId, self::ELEMENTOR_INLINE_SVG_META_KEY, true) !== '';
+        } finally {
+            add_filter('get_post_metadata', [$this, 'filterElementorInlineSvgMeta'], 10, 5);
+        }
+    }
+
+    private function sanitizeElementorSvg(string $svg): string
+    {
+        if (! class_exists('\Elementor\Core\Utils\Svg\Svg_Sanitizer')) {
+            return $svg;
+        }
+
+        $validSvg = (new \Elementor\Core\Utils\Svg\Svg_Sanitizer())->sanitize($svg);
+
+        return $validSvg === false ? '' : $validSvg;
+    }
+
+    private function cacheElementorInlineSvg(int $attachmentId, string $svg): void
+    {
+        if (function_exists('update_post_meta')) {
+            update_post_meta($attachmentId, self::ELEMENTOR_INLINE_SVG_META_KEY, $svg);
+        }
     }
 
     /**
