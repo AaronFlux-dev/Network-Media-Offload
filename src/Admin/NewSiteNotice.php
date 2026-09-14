@@ -56,7 +56,7 @@ final class NewSiteNotice
         $networkSettings = $this->networkSettings->get();
         $siteSettings = $this->siteSettings->get(get_current_blog_id());
 
-        if (! $networkSettings->hasCredentials() || ! $siteSettings->enabled) {
+        if (! $networkSettings->hasCredentials() || ! $siteSettings->enabled || ! $networkSettings->hasBucketForSite($siteSettings)) {
             return;
         }
 

@@ -120,7 +120,6 @@
             bucketMode = bucketMode ? bucketMode.value : 'shared';
 
             var sharedBucket = document.getElementById('nmo-shared-bucket');
-            var firstDedicatedBucket = document.querySelector('.nmo-dedicated-table input[name^="dedicated_bucket"]');
 
             var payload = new URLSearchParams({
                 action: 'network_media_offload_test_connection',
@@ -130,7 +129,12 @@
                 secret_key: secretKey,
                 bucket_mode: bucketMode,
                 shared_bucket_name: sharedBucket ? sharedBucket.value : '',
-                dedicated_bucket_name: firstDedicatedBucket ? firstDedicatedBucket.value : '',
+            });
+
+            document.querySelectorAll('.nmo-dedicated-table input').forEach(function (input) {
+                if (input.name.indexOf('dedicated_bucket[') === 0) {
+                    payload.append(input.name, input.value);
+                }
             });
 
             button.disabled = true;

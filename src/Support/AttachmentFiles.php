@@ -9,8 +9,9 @@ if (! defined('ABSPATH')) {
 }
 
 /**
- * The real file list for one attachment: the original plus every
- * distinct derivative that actually exists on disk. Read entirely from
+ * The real file list for one attachment: the current attachment file,
+ * WordPress-retained original image, and every distinct derivative
+ * that actually exists on disk. Read entirely from
  * WordPress's own attachment metadata at call time — no manifest
  * table, per plan/01-ARCHITECTURE-AND-DATA.md §4.
  */
@@ -91,6 +92,24 @@ final class AttachmentFiles
 
         $metadata = wp_get_attachment_metadata($attachmentId);
         $sizes = is_array($metadata) && isset($metadata['sizes']) && is_array($metadata['sizes']) ? $metadata['sizes'] : [];
+
+        if (is_array($metadata) && isset($metadata['original_image']) && is_string($metadata['original_image']) && $metadata['original_image'] !== '') {
+            $relativeWordPressOriginal = $relativeDir . wp_basename($metadata['original_image']);
+
+            if (! isset($files[$relativeWordPressOriginal])) {
+                $absoluteWordPressOriginal = $basedir . $relativeWordPressOriginal;
+
+                if (file_exists($absoluteWordPressOriginal)) {
+                    $files[$relativeWordPressOriginal] = [
+                        'relativeLocalPath' => $relativeWordPressOriginal,
+                        'absoluteLocalPath' => $absoluteWordPressOriginal,
+                        'fileRole' => 'derivative',
+                        'mimeType' => (string) (wp_check_filetype($metadata['original_image'])['type'] ?: get_post_mime_type($attachmentId) ?: 'application/octet-stream'),
+                        'size' => filesize($absoluteWordPressOriginal),
+                    ];
+                }
+            }
+        }
 
         foreach ($sizes as $size) {
             if (! isset($size['file'])) {

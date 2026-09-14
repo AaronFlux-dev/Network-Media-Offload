@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace NetworkMediaOffload\Admin;
 
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Services\LocalCleanupService;
 use NetworkMediaOffload\Support\RequestIds;
 
@@ -25,7 +27,9 @@ final class LocalCleanupBulkActionController
     private const BULK_BATCH_NONCE_ACTION = 'network_media_offload_bulk_local_cleanup_batch';
 
     public function __construct(
-        private readonly LocalCleanupService $localCleanupService = new LocalCleanupService()
+        private readonly LocalCleanupService $localCleanupService = new LocalCleanupService(),
+        private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
+        private readonly SiteSettingsRepository $siteSettings = new SiteSettingsRepository()
     ) {
     }
 
@@ -45,6 +49,10 @@ final class LocalCleanupBulkActionController
      */
     public function addBulkAction(array $actions): array
     {
+        if (! $this->isCurrentSiteConnected()) {
+            return $actions;
+        }
+
         $actions[self::BULK_ACTION] = __('Remove local copy from server', 'network-media-offload');
 
         return $actions;
@@ -56,6 +64,10 @@ final class LocalCleanupBulkActionController
      */
     public function registerBulkActionConfig(array $actions): array
     {
+        if (! $this->isCurrentSiteConnected()) {
+            return $actions;
+        }
+
         $actions[] = [
             'bulkAction' => self::BULK_ACTION,
             'nonce' => wp_create_nonce(self::BULK_BATCH_NONCE_ACTION),
@@ -140,5 +152,22 @@ final class LocalCleanupBulkActionController
     private function requireBulkAjaxCapability(): void
     {
         AjaxGuard::requireCapability('upload_files', self::BULK_BATCH_NONCE_ACTION);
+
+        if (! $this->isCurrentSiteConnected()) {
+            wp_send_json_error(['message' => $this->unconfiguredSiteMessage()], 403);
+        }
+    }
+
+    private function isCurrentSiteConnected(): bool
+    {
+        $networkSettings = $this->networkSettings->get();
+        $siteSettings = $this->siteSettings->get(get_current_blog_id());
+
+        return $networkSettings->hasBucketForSite($siteSettings);
+    }
+
+    private function unconfiguredSiteMessage(): string
+    {
+        return __('Network Media Offload is not configured for this site. Ask a network administrator to assign this site a bucket first.', 'network-media-offload');
     }
 }

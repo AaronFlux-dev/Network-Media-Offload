@@ -32,4 +32,16 @@ final class NetworkSettings
     {
         return $this->accessKey !== '' && $this->secretKey !== '';
     }
+
+    public function bucketNameForSite(SiteSettings $siteSettings): string
+    {
+        return $this->bucketMode === 'dedicated'
+            ? $siteSettings->dedicatedBucketName
+            : $this->sharedBucketName;
+    }
+
+    public function hasBucketForSite(SiteSettings $siteSettings): bool
+    {
+        return $this->bucketNameForSite($siteSettings) !== '';
+    }
 }

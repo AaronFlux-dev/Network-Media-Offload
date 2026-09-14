@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace NetworkMediaOffload\Admin;
 
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Support\OffloadStatusFilter;
 
 if (! defined('ABSPATH')) {
@@ -28,7 +30,9 @@ final class MediaLibraryStatusFilter
     private static bool $listFilterRendered = false;
 
     public function __construct(
-        private readonly MediaObjectRepository $objects = new MediaObjectRepository()
+        private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
+        private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
+        private readonly SiteSettingsRepository $siteSettings = new SiteSettingsRepository()
     ) {
     }
 
@@ -42,7 +46,7 @@ final class MediaLibraryStatusFilter
 
     public function renderListFilter(string $postType, string $which): void
     {
-        if ($postType !== 'attachment' || self::$listFilterRendered) {
+        if ($postType !== 'attachment' || self::$listFilterRendered || ! $this->isCurrentSiteConnected()) {
             return;
         }
 
@@ -74,6 +78,7 @@ final class MediaLibraryStatusFilter
             || ($GLOBALS['pagenow'] ?? '') !== 'upload.php'
             || ! $query->is_main_query()
             || $query->get('post_type') !== 'attachment'
+            || ! $this->isCurrentSiteConnected()
         ) {
             return;
         }
@@ -110,6 +115,10 @@ final class MediaLibraryStatusFilter
      */
     public function filterGridQuery(array $query): array
     {
+        if (! $this->isCurrentSiteConnected()) {
+            return $query;
+        }
+
         $requestedQuery = $_REQUEST['query'] ?? [];
         $status = is_array($requestedQuery) && isset($requestedQuery[OffloadStatusFilter::QUERY_KEY])
             ? sanitize_key(wp_unslash($requestedQuery[OffloadStatusFilter::QUERY_KEY]))
@@ -127,7 +136,7 @@ final class MediaLibraryStatusFilter
 
     public function maybeEnqueueGridFilter(string $hookSuffix): void
     {
-        if ($hookSuffix !== 'upload.php') {
+        if ($hookSuffix !== 'upload.php' || ! $this->isCurrentSiteConnected()) {
             return;
         }
 
@@ -144,5 +153,13 @@ final class MediaLibraryStatusFilter
             'allLabel' => __('All offload statuses', 'network-media-offload'),
             'options' => OffloadStatusFilter::options(),
         ]);
+    }
+
+    private function isCurrentSiteConnected(): bool
+    {
+        $networkSettings = $this->networkSettings->get();
+        $siteSettings = $this->siteSettings->get(get_current_blog_id());
+
+        return $networkSettings->hasBucketForSite($siteSettings);
     }
 }

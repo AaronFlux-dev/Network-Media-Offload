@@ -133,7 +133,7 @@ disk space" button and Bulk Actions entry that retroactively remove
 local copies retention alone can't reach (a policy switch only
 affects pushes from that point on).
 
-### `network_media_object_files` (one row per physical file — original + each derivative)
+### `network_media_object_files` (one row per physical file — current attachment file + each derivative + WordPress-retained original image)
 
 ```text
 id

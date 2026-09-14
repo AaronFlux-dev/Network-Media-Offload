@@ -60,6 +60,89 @@ if (! function_exists('__')) {
     }
 }
 
+if (! function_exists('sanitize_text_field')) {
+    function sanitize_text_field($value)
+    {
+        return trim(strip_tags((string) $value));
+    }
+}
+
+if (! function_exists('wp_unslash')) {
+    function wp_unslash($value)
+    {
+        if (is_array($value)) {
+            return array_map('wp_unslash', $value);
+        }
+
+        return stripslashes((string) $value);
+    }
+}
+
+if (! function_exists('wp_get_attachment_metadata')) {
+    function wp_get_attachment_metadata($attachmentId)
+    {
+        global $__nmo_test_attachment_metadata;
+
+        return $__nmo_test_attachment_metadata[(int) $attachmentId] ?? false;
+    }
+}
+
+if (! function_exists('get_attached_file')) {
+    function get_attached_file($attachmentId)
+    {
+        global $__nmo_test_attached_files;
+
+        return $__nmo_test_attached_files[(int) $attachmentId] ?? false;
+    }
+}
+
+if (! function_exists('wp_get_upload_dir')) {
+    function wp_get_upload_dir()
+    {
+        global $__nmo_test_upload_dir;
+
+        return $__nmo_test_upload_dir ?? [
+            'basedir' => 'C:/site/app/public/wp-content/uploads',
+            'baseurl' => 'http://spaces-sync.local/wp-content/uploads',
+        ];
+    }
+}
+
+if (! function_exists('get_post_mime_type')) {
+    function get_post_mime_type($attachmentId)
+    {
+        global $__nmo_test_attachment_mime_types;
+
+        return $__nmo_test_attachment_mime_types[(int) $attachmentId] ?? '';
+    }
+}
+
+if (! function_exists('wp_check_filetype')) {
+    function wp_check_filetype($filename)
+    {
+        $extension = strtolower(pathinfo((string) $filename, PATHINFO_EXTENSION));
+        $types = [
+            'jpg' => 'image/jpeg',
+            'jpeg' => 'image/jpeg',
+            'png' => 'image/png',
+            'svg' => 'image/svg+xml',
+            'txt' => 'text/plain',
+        ];
+
+        return [
+            'ext' => $extension,
+            'type' => $types[$extension] ?? '',
+        ];
+    }
+}
+
+if (! function_exists('wp_basename')) {
+    function wp_basename($path)
+    {
+        return basename((string) $path);
+    }
+}
+
 if (! function_exists('current_time')) {
     function current_time($type, $gmt = 0)
     {

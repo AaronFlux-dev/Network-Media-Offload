@@ -16,9 +16,8 @@ if (! defined('ABSPATH')) {
 
 /**
  * The actual logic behind the "Test Connection" button. The AJAX
- * handler that calls this is deliberately thin — capability/nonce
- * check, call this, return JSON — per plan/01-ARCHITECTURE-AND-DATA.md
- * §2.
+ * handler that calls this is deliberately thin: capability/nonce
+ * check, call this, return JSON.
  */
 final class TestConnectionService
 {
@@ -30,13 +29,11 @@ final class TestConnectionService
 
     /**
      * Every parameter falls back to the already-saved setting when
-     * null or blank — the same "blank means unchanged" convention
+     * null or blank: the same "blank means unchanged" convention
      * NetworkSettingsRepository::save() uses for the masked secret
-     * fields. This lets the admin test credentials/bucket names
-     * they've just typed without having to Save first, while a
-     * masked-and-untouched secret field still tests correctly against
-     * what's already stored (the real value never round-trips through
-     * the browser).
+     * fields.
+     *
+     * @param array<int, string>|null $dedicatedBucketNames
      */
     public function run(
         ?string $region = null,
@@ -44,7 +41,7 @@ final class TestConnectionService
         ?string $secretKey = null,
         ?string $bucketMode = null,
         ?string $sharedBucketName = null,
-        ?string $dedicatedBucketName = null
+        ?array $dedicatedBucketNames = null
     ): ConnectionTestResult {
         $stored = $this->networkSettings->get();
 
@@ -66,19 +63,22 @@ final class TestConnectionService
             );
         }
 
-        $bucket = $bucketMode === 'dedicated'
-            ? $this->coalesce($dedicatedBucketName, $this->firstConfiguredDedicatedBucket() ?? '')
-            : $sharedBucketName;
-
-        if ($bucket === '') {
-            return ConnectionTestResult::failure(
-                $bucketMode === 'dedicated'
-                    ? __('Enter at least one site\'s bucket name first.', 'network-media-offload')
-                    : __('Enter a bucket name first.', 'network-media-offload')
+        if ($bucketMode === 'dedicated') {
+            return $this->testDedicatedBuckets(
+                $region,
+                $accessKey,
+                $secretKey,
+                $this->dedicatedBuckets($dedicatedBucketNames)
             );
         }
 
-        $client = new SpacesClient(SpacesEndpoint::forRegion($region), $region, $accessKey, $secretKey, $bucket);
+        if ($sharedBucketName === '') {
+            return ConnectionTestResult::failure(
+                __('Enter a bucket name first.', 'network-media-offload')
+            );
+        }
+
+        $client = new SpacesClient(SpacesEndpoint::forRegion($region), $region, $accessKey, $secretKey, $sharedBucketName);
 
         return $client->testConnection();
     }
@@ -89,21 +89,77 @@ final class TestConnectionService
     }
 
     /**
-     * In dedicated mode there can be many sites, each with its own
-     * bucket. Test Connection isn't a per-site action (see
-     * plan/05-ADMIN-UI.md §2 — one button, tied to the credentials
-     * form), so it validates against whichever site's bucket was
-     * configured first. Documented as a default in
-     * plan/07-OPEN-QUESTIONS.md #10.
+     * @param array<int, string>|null $submittedBuckets
+     * @return array<int, string>
      */
-    private function firstConfiguredDedicatedBucket(): ?string
+    private function dedicatedBuckets(?array $submittedBuckets): array
     {
+        if ($submittedBuckets !== null) {
+            return $this->nonEmptyUniqueBuckets($submittedBuckets);
+        }
+
+        $storedBuckets = [];
+
         foreach ($this->siteSettings->getAllForNetwork() as $site) {
-            if ($site->dedicatedBucketName !== '') {
-                return $site->dedicatedBucketName;
+            $storedBuckets[$site->blogId] = $site->dedicatedBucketName;
+        }
+
+        return $this->nonEmptyUniqueBuckets($storedBuckets);
+    }
+
+    /**
+     * @param array<int, string> $bucketNames
+     * @return array<int, string>
+     */
+    private function nonEmptyUniqueBuckets(array $bucketNames): array
+    {
+        $result = [];
+
+        foreach ($bucketNames as $bucketName) {
+            if ($bucketName !== '' && ! in_array($bucketName, $result, true)) {
+                $result[] = $bucketName;
             }
         }
 
-        return null;
+        return $result;
+    }
+
+    /**
+     * @param array<int, string> $bucketNames
+     */
+    private function testDedicatedBuckets(string $region, string $accessKey, string $secretKey, array $bucketNames): ConnectionTestResult
+    {
+        if ($bucketNames === []) {
+            return ConnectionTestResult::failure(
+                __('Enter at least one site\'s bucket name first.', 'network-media-offload')
+            );
+        }
+
+        $failures = [];
+
+        foreach ($bucketNames as $bucketName) {
+            $client = new SpacesClient(SpacesEndpoint::forRegion($region), $region, $accessKey, $secretKey, $bucketName);
+            $result = $client->testConnection();
+
+            if (! $result->success) {
+                $failures[] = sprintf('%s: %s', $bucketName, $result->message);
+            }
+        }
+
+        if ($failures !== []) {
+            return ConnectionTestResult::failure(sprintf(
+                /* translators: 1: failed bucket count, 2: tested bucket count, 3: bucket failure messages. */
+                __('Could not connect to %1$d of %2$d dedicated bucket(s): %3$s', 'network-media-offload'),
+                count($failures),
+                count($bucketNames),
+                implode('; ', $failures)
+            ));
+        }
+
+        return ConnectionTestResult::success(sprintf(
+            /* translators: %d: tested bucket count. */
+            __('Connected to %d dedicated bucket(s).', 'network-media-offload'),
+            count($bucketNames)
+        ));
     }
 }

@@ -100,8 +100,12 @@ final class AttachmentEditedSubscriber
 
         $newRevision = $this->objects->bumpRevision($mediaObject->id);
 
-        $canEnqueue = $this->siteSettings->get($blogId)->enabled
-            && $this->networkSettings->get()->hasCredentials();
+        $siteSettings = $this->siteSettings->get($blogId);
+        $networkSettings = $this->networkSettings->get();
+
+        $canEnqueue = $siteSettings->enabled
+            && $networkSettings->hasCredentials()
+            && $networkSettings->hasBucketForSite($siteSettings);
 
         if ($canEnqueue) {
             $this->jobs->create($blogId, $mediaObject->id, $newRevision);

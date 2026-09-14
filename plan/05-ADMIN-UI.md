@@ -26,6 +26,8 @@ competing for attention inside Settings' own submenu list)
   derived from region, not entered.
 - **Test Connection** button — calls the bucket, reports success/
   failure in plain language before anything else can be configured.
+  In dedicated mode it checks every configured dedicated bucket, not
+  just the first one.
   Disabled/greyed with a tooltip explaining why until credentials are
   filled in.
 - Bucket mode choice: **Shared bucket** vs. **Dedicated bucket per
@@ -63,13 +65,16 @@ competing for attention inside Settings' own submenu list)
   clicked. Stop only stops the popup from watching — it never undoes a
   job already processed. See `plan/07-OPEN-QUESTIONS.md` #30 and #33.
 
-## 3. Per-Site screen (each site's own admin)
+## 3. Per-Site screen (each connected site's own admin)
 
 **Site Admin → Media → Network Media Offload** (a submenu of the
 site's own Media menu, alongside Library and Add Media File — this
 screen is fundamentally about media the site already has, so it
 belongs next to the rest of the Media Library rather than cluttering
-the top level of every site's admin menu)
+the top level of every site's admin menu). In shared mode, sites are
+connected only when a shared bucket is configured; in dedicated mode,
+only sites with a dedicated bucket assigned in Network Settings show
+this menu and related Media Library controls.
 
 - Read-only "Where your files go" box: current bucket/mode, inherited
   from network settings, with a note that only the network admin can

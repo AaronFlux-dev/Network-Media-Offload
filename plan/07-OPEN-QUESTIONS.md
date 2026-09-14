@@ -56,18 +56,20 @@ during Phase 1 planning and confirmed as **not** an exception — rule 9
 stands as written.
 
 **10. Which bucket "Test Connection" checks in dedicated mode.**
-Decided (reasonable default, not asked): dedicated mode can have many
-sites, each with its own bucket, but 05-ADMIN-UI.md §2 describes one
-Test Connection button tied to the credentials form, not a per-site
-test. `TestConnectionService` tests against whichever site's bucket
-name was entered first in the per-site list, and its result message
-says which bucket it tested. Revisit if Phase 5's multi-site hardening
-shows this default is confusing in practice.
+Revised after dedicated-bucket multisite testing: dedicated mode can
+have many sites, each with its own bucket, and one connection test that
+only checks the first bucket is misleading. `TestConnectionService`
+now tests every non-empty dedicated bucket submitted from the network
+settings table (or every stored dedicated bucket when called without
+submitted form values). The result succeeds only if all configured
+dedicated buckets pass; failures name the bucket(s) that failed.
 
-Revisited in Phase 5 with two real dedicated buckets configured on two
-different sites: the result message correctly named the actual bucket
-it tested ("godittodirect") rather than leaving it ambiguous — not
-confusing in practice. No change made.
+Follow-up fix: the AJAX controller must pass `null` when the
+`dedicated_bucket` POST key is absent, not an empty array. `null` means
+"fall back to saved per-site buckets"; an empty submitted array means
+"the current form has no bucket names." Treating both as `[]` caused a
+false "Enter at least one site's bucket name first" error on saved
+dedicated-bucket networks when the request did not include that table.
 
 **11. Separate "endpoint" field, alongside "region."** Removed during
 Phase 1 build after review of the actual rendered settings screen
@@ -1187,3 +1189,51 @@ render-time output. A dry-run-by-default repair script,
 `scripts/repair-elementor-bucket-upload-links.php`, handles already-
 contaminated Elementor JSON by mapping this plugin's tracked verified
 bucket URLs back to root-relative uploads URLs.
+
+**43. WordPress retained originals for scaled images.** When WordPress
+downscales a large upload, `_wp_attachment_metadata['file']` points at
+the generated `*-scaled.*` file and `_wp_attachment_metadata['original_image']`
+keeps the untouched upload filename. The Media Library exposes that
+untouched file as "Original image" through `wp_get_original_image_url()`.
+
+Found gap: `AttachmentFiles::forAttachment()` only collected the current
+metadata `file` plus `sizes[*].file`, so the scaled file and derivatives
+were pushed but the retained original image was not. If retention later
+removed local files, the Media Library's "Original image" URL could point
+at a file that had no verified bucket object.
+
+Decided: keep the fix in `AttachmentFiles`, the existing owner of the
+physical file list used by push, cleanup, and review-table sizing. The
+current metadata `file` remains the single `original` role because it is
+the normal attachment URL target and the durable offload-location marker.
+`original_image` is added as another tracked physical file with the
+`derivative` role, deduped by relative path and included only when it
+exists locally. This pushes and verifies the retained original without
+changing the existing "current original" contract. Already-offloaded
+scaled images that predate this fix are handled by a dry-run-by-default
+repair script, `scripts/repair-scaled-original-images.php`, which pushes
+missing retained originals into the same bucket/key scheme as the
+verified current attachment file and creates the matching object-file
+row. The script defaults to targeted repair (`attachment-id=<id>`) and
+requires an explicit `all` argument before scanning a whole site's
+metadata.
+
+**44. Dedicated-bucket sites without an assigned bucket.** Dedicated
+bucket mode makes a network-level promise that each participating site
+has its own bucket. A subsite with no dedicated bucket assigned is not
+connected yet, even if the network has credentials and the site's own
+"automatic offloading" setting is on.
+
+Decided: connected-site checks belong at the site boundary, not as
+late push failures. `NetworkSettings::hasBucketForSite()` is the shared
+bucket-mode policy. The per-site admin menu, Media Library offload
+status/filter/push/cleanup controls, site-level AJAX handlers, and
+automatic upload/edit subscribers all require that policy before
+showing controls or creating jobs. In shared mode the shared bucket is
+the connection precondition; in dedicated mode the current site's
+dedicated bucket is the precondition. Direct requests against hidden
+site-level actions fail explicitly instead of enqueueing work that can
+only fail later. Pending push jobs created before this guard are not
+handled as runtime compatibility inside the dispatcher; the separate
+dry-run-by-default `scripts/repair-unconfigured-site-push-jobs.php`
+script handles those rows explicitly when needed.

@@ -210,7 +210,7 @@ final class NetworkSettingsController
             secretKey: sanitize_text_field(wp_unslash($_POST['secret_key'] ?? '')),
             bucketMode: ($_POST['bucket_mode'] ?? null) === 'dedicated' ? 'dedicated' : 'shared',
             sharedBucketName: sanitize_text_field(wp_unslash($_POST['shared_bucket_name'] ?? '')),
-            dedicatedBucketName: sanitize_text_field(wp_unslash($_POST['dedicated_bucket_name'] ?? ''))
+            dedicatedBucketNames: $this->dedicatedBucketNamesFromPost()
         );
 
         if ($result->success) {
@@ -292,6 +292,36 @@ final class NetworkSettingsController
                 $this->sanitizeDomain($domains[$blogId] ?? '')
             );
         }
+    }
+
+    /**
+     * @return array<int, string>|null
+     */
+    private function dedicatedBucketNamesFromPost(): ?array
+    {
+        if (! array_key_exists('dedicated_bucket', $_POST)) {
+            return null;
+        }
+
+        $names = $_POST['dedicated_bucket'];
+
+        if (! is_array($names)) {
+            return [];
+        }
+
+        $result = [];
+
+        foreach ($names as $blogId => $bucketName) {
+            $blogId = (int) $blogId;
+
+            if ($blogId <= 0 || ! is_string($bucketName)) {
+                continue;
+            }
+
+            $result[$blogId] = sanitize_text_field(wp_unslash($bucketName));
+        }
+
+        return $result;
     }
 
     private function sanitizeDomain(mixed $value): ?string

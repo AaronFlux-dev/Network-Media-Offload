@@ -64,7 +64,8 @@ actually works right now.
 5. Choose **Shared bucket** or **Dedicated bucket per site**, and
    enter at least one real bucket name.
 6. Click **Test Connection** to confirm the plugin can actually reach
-   that bucket with those credentials.
+   the shared bucket, or every configured dedicated bucket, with those
+   credentials.
 7. Click **Save Changes**.
 
 Credentials are encrypted at rest; after saving, only a masked value
@@ -85,9 +86,10 @@ same mechanism "push existing media" uses below. This replaced an
 earlier version that pushed a whole selection synchronously in one
 request and only warned above 20 files — see
 [`plan/07-OPEN-QUESTIONS.md`](plan/07-OPEN-QUESTIONS.md) #18/#33.
-Either way, pushing uploads the original and every derivative size,
-verifies each one actually landed in the bucket correctly, and marks
-the attachment offloaded. If "remove local files after verified
+Either way, pushing uploads the current attachment file, every
+derivative size, and WordPress's retained unscaled original for scaled
+images, verifies each one actually landed in the bucket correctly, and
+marks the attachment offloaded. If "remove local files after verified
 upload" is turned on for that site, the local copies are deleted only
 after every file verifies — and the attachment keeps displaying
 correctly afterward, served from the bucket instead.
@@ -114,7 +116,8 @@ WordPress's own mime-type and date filters.
 
 ### Automatic push on new upload
 
-Every new attachment is queued automatically and pushed in the
+Every new attachment on a connected site is queued automatically and
+pushed in the
 background — no manual step needed. A network-wide cron dispatcher
 checks the queue roughly every 5 minutes (checked from whichever
 site's own WordPress cron happens to fire, since the queue itself is
@@ -152,8 +155,8 @@ wp-admin, a dismissible notice explains this.
 
 ### Per-site screen
 
-Every site gets a **Network Media Offload** item under its own
-**Media** menu, showing which bucket it's using (set by the network admin),
+Connected sites get a **Network Media Offload** item under their own
+**Media** menu, showing which bucket they're using (set by the network admin),
 a status summary (Local only / Queued / Pushing / Offloaded / Failed),
 and two settings the site's own admin controls:
 
@@ -218,6 +221,21 @@ maps them back to root-relative uploads URLs, for example
 `/wp-content/uploads/2026/03/test.txt`. Run it with `blog-id=<id>`
 and optionally `post-id=<id>` to inspect the affected posts; add
 `execute` only after the dry run shows the expected changes.
+
+`scripts/repair-scaled-original-images.php` scans already-offloaded
+scaled images for a missing tracked `_wp_attachment_metadata['original_image']`
+file, then pushes and verifies that retained original image into the
+same bucket/key scheme as the current attachment file. Run it with
+`blog-id=<id>` and `attachment-id=<id>` for a targeted repair, or pass
+`all` plus an optional `limit=<n>` for a site scan; add `execute` only
+after the dry run shows the expected files.
+
+`scripts/repair-unconfigured-site-push-jobs.php` scans pending
+`push_attachment` jobs for sites that are not connected under the
+current bucket mode. Run it with optional `blog-id=<id>` and
+`limit=<n>` to inspect affected jobs; add `execute` only after the dry
+run shows the expected rows. It marks those pending jobs done and
+returns queued/pushing media objects to `local_only`.
 
 ### Deleting this plugin
 

@@ -9,6 +9,12 @@ logged and when.
 
 ### Added
 - Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
+  script for pending push jobs that were created for sites before
+  those sites had a configured bucket.
+- Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
+  script for already-offloaded scaled images whose retained
+  `original_image` file needs to be pushed and tracked.
+- Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
   script for Elementor button/link settings that had already saved
   bucket URLs into `_elementor_data`.
 - Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
@@ -275,6 +281,18 @@ logged and when.
   the review popup" logic. See `plan/07-OPEN-QUESTIONS.md` #37.
 
 ### Fixed
+- Post-Phase-5: dedicated-mode Test Connection now falls back to saved
+  per-site bucket names when the AJAX request does not include the
+  dedicated bucket table, instead of treating the missing POST key as
+  an empty bucket list.
+- Post-Phase-5: dedicated-bucket sites without an assigned bucket no
+  longer show site-level offload UI or enqueue upload jobs, and Test
+  Connection now checks every configured dedicated bucket instead of
+  only the first one.
+- Post-Phase-5: scaled images now include WordPress's retained
+  `original_image` file in the pushed and verified file set, so the
+  Media Library "Original image" link has a bucket object after local
+  retention.
 - Post-Phase-5: embedded uploads URL rewriting no longer runs in
   admin, AJAX, REST, or Elementor editor/preview contexts, preventing
   bucket URLs from being saved back into editor data.

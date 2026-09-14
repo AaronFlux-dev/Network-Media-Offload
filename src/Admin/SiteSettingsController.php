@@ -63,6 +63,10 @@ final class SiteSettingsController
 
     public function registerMenu(): void
     {
+        if (! $this->isCurrentSiteConnected()) {
+            return;
+        }
+
         add_submenu_page(
             'upload.php',
             __('Network Media Offload', 'network-media-offload'),
@@ -78,6 +82,8 @@ final class SiteSettingsController
         if (($_GET['page'] ?? '') !== self::PAGE_SLUG) {
             return;
         }
+
+        $this->requireCurrentSiteConnected();
 
         wp_enqueue_style(
             'network-media-offload-site',
@@ -149,6 +155,8 @@ final class SiteSettingsController
         }
 
         $blogId = get_current_blog_id();
+        $this->requireSiteConnected($blogId);
+
         $failed = $this->objects->findFailedForSite($blogId);
 
         $view = [
@@ -184,6 +192,8 @@ final class SiteSettingsController
         check_admin_referer(self::SAVE_NONCE_ACTION);
 
         $blogId = get_current_blog_id();
+        $this->requireSiteConnected($blogId);
+
         $current = $this->siteSettings->get($blogId);
 
         $requestedRetention = ($_POST['retention_policy'] ?? 'keep_permanently') === 'remove_after_verified'
@@ -307,5 +317,39 @@ final class SiteSettingsController
     private function requireAjaxCapability(): void
     {
         AjaxGuard::requireCapability('manage_options', self::SITE_BATCH_NONCE_ACTION);
+
+        if (! $this->isCurrentSiteConnected()) {
+            wp_send_json_error(['message' => $this->unconfiguredSiteMessage()], 403);
+        }
+    }
+
+    private function requireCurrentSiteConnected(): void
+    {
+        $this->requireSiteConnected(get_current_blog_id());
+    }
+
+    private function requireSiteConnected(int $blogId): void
+    {
+        if (! $this->isSiteConnected($blogId)) {
+            wp_die(esc_html($this->unconfiguredSiteMessage()));
+        }
+    }
+
+    private function isCurrentSiteConnected(): bool
+    {
+        return $this->isSiteConnected(get_current_blog_id());
+    }
+
+    private function isSiteConnected(int $blogId): bool
+    {
+        $networkSettings = $this->networkSettings->get();
+        $siteSettings = $this->siteSettings->get($blogId);
+
+        return $networkSettings->hasBucketForSite($siteSettings);
+    }
+
+    private function unconfiguredSiteMessage(): string
+    {
+        return __('Network Media Offload is not configured for this site. Ask a network administrator to assign this site a dedicated bucket in Network Settings.', 'network-media-offload');
     }
 }

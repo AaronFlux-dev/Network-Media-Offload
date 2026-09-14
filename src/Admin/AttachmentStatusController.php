@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace NetworkMediaOffload\Admin;
 
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Services\LocalCopyReconciler;
 use NetworkMediaOffload\Support\OffloadStatusPresenter;
 
@@ -29,7 +31,9 @@ final class AttachmentStatusController
 
     public function __construct(
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
-        private readonly LocalCopyReconciler $localCopyReconciler = new LocalCopyReconciler()
+        private readonly LocalCopyReconciler $localCopyReconciler = new LocalCopyReconciler(),
+        private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
+        private readonly SiteSettingsRepository $siteSettings = new SiteSettingsRepository()
     ) {
     }
 
@@ -49,6 +53,10 @@ final class AttachmentStatusController
      */
     public function maybeEnqueueAssets(string $hookSuffix): void
     {
+        if (! $this->isCurrentSiteConnected()) {
+            return;
+        }
+
         $screen = get_current_screen();
         $isAttachmentEditScreen = $screen !== null && $screen->post_type === 'attachment';
 
@@ -70,6 +78,10 @@ final class AttachmentStatusController
      */
     public function addColumn(array $columns): array
     {
+        if (! $this->isCurrentSiteConnected()) {
+            return $columns;
+        }
+
         $columns[self::COLUMN] = __('Offload status', 'network-media-offload');
 
         return $columns;
@@ -92,7 +104,7 @@ final class AttachmentStatusController
      */
     public function addStatusField(array $formFields, \WP_Post $post): array
     {
-        if ($post->post_type !== 'attachment') {
+        if ($post->post_type !== 'attachment' || ! $this->isCurrentSiteConnected()) {
             return $formFields;
         }
 
@@ -124,5 +136,13 @@ final class AttachmentStatusController
         ];
 
         return $formFields;
+    }
+
+    private function isCurrentSiteConnected(): bool
+    {
+        $networkSettings = $this->networkSettings->get();
+        $siteSettings = $this->siteSettings->get(get_current_blog_id());
+
+        return $networkSettings->hasBucketForSite($siteSettings);
     }
 }

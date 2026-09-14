@@ -32,6 +32,12 @@ specifically.
 
 ## 2. New upload (automatic path)
 
+This path only creates jobs for connected sites: shared mode requires a
+shared bucket, and dedicated mode requires the current site to have a
+dedicated bucket assigned in Network Settings. An unconfigured
+dedicated-bucket site no-ops at the hook boundary instead of creating a
+job that can only fail later.
+
 ```text
 File uploaded through WordPress on Site X
         ↓

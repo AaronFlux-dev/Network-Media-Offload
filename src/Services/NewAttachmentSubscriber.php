@@ -48,11 +48,15 @@ final class NewAttachmentSubscriber
         // edit. See its docblock for why this exists.
         AttachmentEditedSubscriber::markCreatedThisRequest($blogId, $attachmentId);
 
-        if (! $this->siteSettings->get($blogId)->enabled) {
+        $siteSettings = $this->siteSettings->get($blogId);
+
+        if (! $siteSettings->enabled) {
             return;
         }
 
-        if (! $this->networkSettings->get()->hasCredentials()) {
+        $networkSettings = $this->networkSettings->get();
+
+        if (! $networkSettings->hasCredentials() || ! $networkSettings->hasBucketForSite($siteSettings)) {
             return;
         }
 

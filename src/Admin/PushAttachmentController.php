@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace NetworkMediaOffload\Admin;
 
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Services\BulkPushService;
 use NetworkMediaOffload\Services\PushAttachmentService;
 use NetworkMediaOffload\Support\RequestIds;
@@ -41,7 +43,9 @@ final class PushAttachmentController
     public function __construct(
         private readonly PushAttachmentService $pushAttachmentService = new PushAttachmentService(),
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
-        private readonly BulkPushService $bulkPushService = new BulkPushService()
+        private readonly BulkPushService $bulkPushService = new BulkPushService(),
+        private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
+        private readonly SiteSettingsRepository $siteSettings = new SiteSettingsRepository()
     ) {
     }
 
@@ -71,6 +75,10 @@ final class PushAttachmentController
      */
     public function registerBulkActionConfig(array $actions): array
     {
+        if (! $this->isCurrentSiteConnected()) {
+            return $actions;
+        }
+
         $actions[] = [
             'bulkAction' => self::BULK_ACTION,
             'nonce' => wp_create_nonce(self::BULK_BATCH_NONCE_ACTION),
@@ -133,7 +141,7 @@ final class PushAttachmentController
      */
     public function addRowAction(array $actions, \WP_Post $post): array
     {
-        if ($post->post_type !== 'attachment' || ! current_user_can('upload_files')) {
+        if ($post->post_type !== 'attachment' || ! current_user_can('upload_files') || ! $this->isCurrentSiteConnected()) {
             return $actions;
         }
 
@@ -158,6 +166,10 @@ final class PushAttachmentController
      */
     public function addBulkAction(array $actions): array
     {
+        if (! $this->isCurrentSiteConnected()) {
+            return $actions;
+        }
+
         $actions[self::BULK_ACTION] = __('Push to bucket', 'network-media-offload');
 
         return $actions;
@@ -211,6 +223,10 @@ final class PushAttachmentController
     private function requireBulkAjaxCapability(): void
     {
         AjaxGuard::requireCapability('upload_files', self::BULK_BATCH_NONCE_ACTION);
+
+        if (! $this->isCurrentSiteConnected()) {
+            wp_send_json_error(['message' => $this->unconfiguredSiteMessage()], 403);
+        }
     }
 
     public function handle(): void
@@ -221,6 +237,10 @@ final class PushAttachmentController
 
         check_admin_referer(self::NONCE_ACTION);
 
+        if (! $this->isCurrentSiteConnected()) {
+            $this->redirectWithResult(false, $this->unconfiguredSiteMessage());
+        }
+
         $attachmentId = isset($_GET['attachment_id']) ? absint($_GET['attachment_id']) : 0;
 
         if ($attachmentId <= 0 || get_post_type($attachmentId) !== 'attachment') {
@@ -229,10 +249,15 @@ final class PushAttachmentController
 
         $result = $this->pushAttachmentService->push(get_current_blog_id(), $attachmentId);
 
+        $this->redirectWithResult($result->success, $result->message);
+    }
+
+    private function redirectWithResult(bool $success, string $message): void
+    {
         $redirectUrl = add_query_arg(
             [
-                'network_media_offload_result' => $result->success ? 'success' : 'failure',
-                'network_media_offload_message' => rawurlencode($result->message),
+                'network_media_offload_result' => $success ? 'success' : 'failure',
+                'network_media_offload_message' => rawurlencode($message),
             ],
             wp_get_referer() ?: admin_url('upload.php')
         );
@@ -263,5 +288,18 @@ final class PushAttachmentController
             $isSuccess ? 'notice-success' : 'notice-error',
             esc_html($message)
         );
+    }
+
+    private function isCurrentSiteConnected(): bool
+    {
+        $networkSettings = $this->networkSettings->get();
+        $siteSettings = $this->siteSettings->get(get_current_blog_id());
+
+        return $networkSettings->hasBucketForSite($siteSettings);
+    }
+
+    private function unconfiguredSiteMessage(): string
+    {
+        return __('Network Media Offload is not configured for this site. Ask a network administrator to assign this site a bucket first.', 'network-media-offload');
     }
 }
