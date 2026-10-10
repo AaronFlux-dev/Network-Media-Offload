@@ -23,7 +23,13 @@ final class MediaJob
         public readonly string $status,
         public readonly int $attempts,
         public readonly ?string $lastErrorCode = null,
-        public readonly ?string $lastErrorMessage = null
+        public readonly ?string $lastErrorMessage = null,
+        // Set only while `status` is `processing` — the token
+        // `claimBatch()` stamped on this row when it claimed it. Lets
+        // `markDone()`/`markFailed()` confirm the caller still owns the
+        // row before finalizing it, instead of trusting elapsed time
+        // alone. See plan/07-OPEN-QUESTIONS.md #24.
+        public readonly ?string $lockToken = null
     ) {
     }
 }

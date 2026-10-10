@@ -8,6 +8,9 @@ logged and when.
 ## [Unreleased]
 
 ### Added
+- Post-Phase-5: Media Library Grid view cards now show a small colored
+  offload-status marker in the top-right corner for at-a-glance status
+  scanning.
 - Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
   script for pending push jobs that were created for sites before
   those sites had a configured bucket.
@@ -188,6 +191,8 @@ logged and when.
   action now includes a File type column.
 
 ### Changed
+- Post-Phase-5: bumped the plugin asset version to `0.1.4` so browsers
+  fetch the Grid view status-marker CSS/JS.
 - Post-Phase-5: bucket object keys now use WordPress's actual
   attachment-relative upload path as the source of truth, so
   imported/backdated files keep their real uploads directory in the
@@ -439,3 +444,34 @@ logged and when.
   (`add_network_option`'s built-in "only if absent" semantics). The
   network-settings object-key live preview now uses the same fixed
   relative-path format as the real generator.
+- Post-Phase-5: a follow-up independent audit (`plan/11-AUDIT-2026-09-18.md`)
+  found `NewAttachmentSubscriber` had the exact same missing-local-file
+  bug `AttachmentEditedSubscriber` was already fixed for above, just
+  never applied to this sibling class — `add_attachment` fires as soon
+  as the post row exists, not necessarily after the binary file lands
+  on disk (deferred importers, remote-URL imports, some page-builder
+  upload flows), and enqueuing a push job before that flipped a
+  perfectly fine, still-arriving upload to a permanent, unretryable
+  `Failed`. Fixed with the same precondition check, still tracking the
+  attachment (so a later edit, once the file exists, correctly picks
+  it up) without ever queuing a doomed job. A one-off
+  `scripts/repair-no-local-file-failures.php` re-queues any attachment
+  already stuck in that exact broken state whose file has since
+  arrived.
+- Post-Phase-5: the same audit found a real race in
+  `JobDispatcher`: `reclaimStaleLocks()` resets a job stuck
+  `processing` past 15 minutes back to `pending` purely on elapsed
+  time, with nothing stopping a second worker from then claiming and
+  finishing it while the first, slow worker is still actually running.
+  If the first worker's own push then finishes — successfully — after
+  the second worker's, its final `markFailed()` call used to
+  unconditionally overwrite the object's already-correct `offloaded`
+  status back to `failed`, with no bucket-side problem at all. Fixed
+  two ways: `MediaJobRepository::markDone()`/`markFailed()` now only
+  apply if the caller still holds the job's current `lock_token`
+  (a no-op otherwise, rather than overwriting whatever the worker that
+  actually still owns the row already recorded), and `JobDispatcher`
+  re-checks the object's live status — both immediately before
+  starting a push and again immediately before recording a failure —
+  instead of trusting a copy read earlier that a long push may have
+  outlived.

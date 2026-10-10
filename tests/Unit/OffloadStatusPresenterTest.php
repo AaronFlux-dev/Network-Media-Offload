@@ -78,6 +78,16 @@ final class OffloadStatusPresenterTest extends TestCase
         $this->assertSame('Offloaded', OffloadStatusPresenter::label($mediaObject));
     }
 
+    public function test_status_data_contains_the_same_slug_and_label_used_by_ui_surfaces(): void
+    {
+        $mediaObject = $this->mediaObject('queued');
+
+        $this->assertSame([
+            'slug' => 'queued',
+            'label' => 'Queued',
+        ], OffloadStatusPresenter::data($mediaObject));
+    }
+
     private function mediaObject(
         string $status,
         ?string $lastErrorMessage = null,

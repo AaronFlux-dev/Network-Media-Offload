@@ -252,16 +252,35 @@ final class MediaJobRepository
         ));
     }
 
-    public function markDone(int $id): void
+    /**
+     * `$lockToken` null means "no lock context to check" (a caller
+     * that didn't go through `claimBatch()`) — falls back to the plain
+     * by-id update rather than silently no-op every call. Every real
+     * `JobDispatcher` call site has a real token, since it only ever
+     * finalizes jobs it just claimed.
+     *
+     * @return bool whether this caller still owned the row (false
+     *     means its lock was reclaimed and someone else already
+     *     finalized this job — see H3, plan/07-OPEN-QUESTIONS.md #24).
+     */
+    public function markDone(int $id, ?string $lockToken): bool
     {
-        $this->update($id, ['status' => 'done'], ['%s']);
+        if ($lockToken === null) {
+            $this->update($id, ['status' => 'done'], ['%s']);
+
+            return true;
+        }
+
+        return $this->updateIfLocked($id, $lockToken, ['status' => 'done'], ['%s']);
     }
 
     /**
      * Discarded because the attachment moved on since this job was
      * created (Safety Rule 7, "stale jobs never win") — not a
      * failure, so it's marked `done`, just with a note of why no work
-     * happened.
+     * happened. Not lock-guarded: this only ever runs before any real
+     * work (push or removal) has started, so there's no outcome yet
+     * for a second worker to race against or overwrite.
      */
     public function markStale(int $id): void
     {
@@ -275,17 +294,27 @@ final class MediaJobRepository
     /**
      * Retries are instant (no backoff delay) up to $maxAttempts, per
      * plan/07-OPEN-QUESTIONS.md #21 — decided directly, not a default.
+     * See `markDone()` for `$lockToken`/return semantics.
      */
-    public function markFailed(int $id, int $attemptsSoFar, int $maxAttempts, string $errorCode, string $errorMessage): void
+    public function markFailed(int $id, ?string $lockToken, int $attemptsSoFar, int $maxAttempts, string $errorCode, string $errorMessage): bool
     {
         $status = RetryPolicy::nextStatus($attemptsSoFar, $maxAttempts, $errorCode);
 
-        $this->update($id, [
+        $data = [
             'status' => $status,
             'available_at' => current_time('mysql'),
             'last_error_code' => $errorCode,
             'last_error_message' => $errorMessage,
-        ], ['%s', '%s', '%s', '%s']);
+        ];
+        $formats = ['%s', '%s', '%s', '%s'];
+
+        if ($lockToken === null) {
+            $this->update($id, $data, $formats);
+
+            return true;
+        }
+
+        return $this->updateIfLocked($id, $lockToken, $data, $formats);
     }
 
     /**
@@ -295,6 +324,21 @@ final class MediaJobRepository
     private function update(int $id, array $data, array $formats): void
     {
         $this->touchedUpdate(Tables::jobs(), $id, $data, $formats);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param array<int, string> $formats
+     */
+    private function updateIfLocked(int $id, string $lockToken, array $data, array $formats): bool
+    {
+        return $this->touchedUpdateIfMatches(
+            Tables::jobs(),
+            ['id' => $id, 'lock_token' => $lockToken],
+            ['%d', '%s'],
+            $data,
+            $formats
+        );
     }
 
     /**
@@ -311,7 +355,8 @@ final class MediaJobRepository
             status: (string) $row['status'],
             attempts: (int) $row['attempts'],
             lastErrorCode: $row['last_error_code'],
-            lastErrorMessage: $row['last_error_message']
+            lastErrorMessage: $row['last_error_message'],
+            lockToken: $row['lock_token'] ?? null
         );
     }
 }

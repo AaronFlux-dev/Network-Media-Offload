@@ -416,6 +416,33 @@ project's testing-rigor rule.
   good. Verified live on Windows via a read-only file forcing a real
   `unlink()` failure.
 
+**Sharpened by the 2026-09-18 independent audit
+(`plan/11-AUDIT-2026-09-18.md`, H3):** the "job dispatcher could
+clobber an already-successful manual push" fix above closed one
+specific, already-observed trigger for this class of race (a leftover
+auto-job racing a fast manual push) but not the general shape of it.
+`reclaimStaleLocks()` resets any job stuck `processing` past 15
+minutes back to `pending` purely on elapsed time — nothing stops a
+second worker from then claiming and finishing it while the first,
+slow worker (a real credential timeout, or an attachment with many
+derivatives) is still genuinely running. If the first worker's own
+push then finishes — successfully — after the second worker already
+has, its final `markFailed()` call used to unconditionally overwrite
+the object's correct `offloaded` status back to `failed`, breaking
+Safety Rule 6 on a real, verified success, not just redundant work.
+Fixed two ways, together: `MediaJobRepository::markDone()`/
+`markFailed()` now require the caller's `lock_token` to still match
+the row's current one (a no-op otherwise — see
+`RepositoryWrites::touchedUpdateIfMatches()`), and `JobDispatcher`
+re-reads the object fresh — both right before starting a push and
+again right before recording a failure — instead of trusting whichever
+copy was read earliest, closing the gap at both the point-of-entry and
+point-of-failure instead of only the one place the original fix
+checked. Live-verified by directly simulating the reclaim (swapping a
+claimed job's `lock_token` mid-flight) and the concurrent success (a
+second worker marking the object offloaded while the first is still
+"processing" its own now-orphaned attempt).
+
 **25. Failure-path items verified by code inspection only, not a forced
 live reproduction.** Two items from the Phase 5 failure-path list have
 no practical way to force through real infrastructure without
@@ -1104,6 +1131,36 @@ together) — both completed correctly. All disposable test attachments
 and their real bucket objects were deleted afterward. Full PHPUnit
 suite (32 tests) and a full `php -l`/`node --check` sweep of every
 source file stayed green throughout.
+
+**Sharpened by the 2026-09-18 independent audit
+(`plan/11-AUDIT-2026-09-18.md`, H2):** finding #1 above fixed
+`AttachmentEditedSubscriber`, but its sibling `NewAttachmentSubscriber`
+had the exact same missing-local-file precondition gap and was never
+touched — `add_attachment` fires as soon as the post row exists, not
+necessarily after the binary file lands on disk (deferred importers,
+remote-URL media imports, some page-builder upload flows), so it could
+enqueue a job, and mark the object `queued`, before there was anything
+to push. `RetryPolicy` treats `no_local_file` as a permanent,
+unretryable failure, so a perfectly fine, still-arriving upload got
+flipped to a false `Failed` with no way to self-correct. Fixed with
+the same precondition check `AttachmentEditedSubscriber` already has —
+but unlike that fix (which simply returns without touching an
+already-tracked row), `NewAttachmentSubscriber` still calls
+`findOrCreate()` even when the file isn't there yet, leaving the
+object at `local_only` rather than untracked. That distinction matters:
+`AttachmentEditedSubscriber`'s own self-heal only ever acts on an
+attachment it can already find, so without a row to find, a deferred
+import's own later metadata write (once the file actually lands) would
+have nothing to pick up. A one-off
+`scripts/repair-no-local-file-failures.php` handles anything already
+stuck in the broken state from before this fix, whose file has since
+arrived. Live-verified: simulating a deferred import (a post row with
+no file yet) confirmed no job/no premature queuing; simulating the
+file landing in a later request confirmed the object correctly moves
+to `queued` and pushes normally; a normal upload (file already
+present) still queues immediately, unchanged; the repair script
+correctly left an unrepaired candidate alone in dry-run and re-queued
+it (verified reaching `queued`) once actually executed.
 
 **39. Arbitrary `[width, height]` image-size URL rewriting.** The
 original Phase 2 call in #16 deliberately deferred arbitrary array

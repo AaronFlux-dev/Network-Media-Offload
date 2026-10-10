@@ -109,7 +109,9 @@ bucket** button (hidden once an attachment is already offloaded — see
 the only place that status is ever re-checked live against the actual
 file on disk before being shown (see "Freeing local disk space"
 below) — the list view and the filter always trust the last known
-value, for speed. Both the list view and the Grid view also have a
+value, for speed. Grid view cards show a small colored status dot in
+the top-right corner for at-a-glance scanning. Both the list view and
+the Grid view also have a
 **Filter by offload status** dropdown (Not yet pushed / Queued /
 Pushing… / Offloaded / Offloaded, local copy intact / Failed), next to
 WordPress's own mime-type and date filters.
@@ -236,6 +238,14 @@ current bucket mode. Run it with optional `blog-id=<id>` and
 `limit=<n>` to inspect affected jobs; add `execute` only after the dry
 run shows the expected rows. It marks those pending jobs done and
 returns queued/pushing media objects to `local_only`.
+
+`scripts/repair-no-local-file-failures.php` scans attachments stuck
+`Failed` with a `no_local_file` error (a permanent, unretryable status
+this plugin can no longer produce going forward, but pre-existing rows
+from before that fix stay stuck) whose local file has since actually
+arrived, and re-queues them. Run it with optional `blog-id=<id>` and
+`limit=<n>` to inspect affected rows; add `execute` only after the dry
+run shows the expected attachments.
 
 ### Deleting this plugin
 

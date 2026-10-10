@@ -47,3 +47,46 @@
     background: #fceaea;
     color: #b32d2e;
 }
+
+.upload-php .attachments .attachment,
+.upload-php .attachments .attachment .attachment-preview {
+    position: relative;
+}
+
+.nmo-grid-status-dot {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 20;
+    width: 12px;
+    height: 12px;
+    box-sizing: border-box;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+    pointer-events: none;
+}
+
+.nmo-grid-status-dot--not-pushed {
+    background: #8c8f94;
+}
+
+.nmo-grid-status-dot--queued {
+    background: #2271b1;
+}
+
+.nmo-grid-status-dot--pushing {
+    background: #dba617;
+}
+
+.nmo-grid-status-dot--offloaded {
+    background: #00a32a;
+}
+
+.nmo-grid-status-dot--offloaded-local-intact {
+    background: #008a8a;
+}
+
+.nmo-grid-status-dot--failed {
+    background: #d63638;
+}

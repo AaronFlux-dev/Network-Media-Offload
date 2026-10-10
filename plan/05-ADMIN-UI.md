@@ -205,6 +205,9 @@ same status plus a "Push to bucket" button in the **Grid view
 attachment details popup** and the **single attachment edit screen** —
 both of those render from the same underlying WordPress mechanism
 (`attachment_fields_to_edit`), so one implementation covers both.
+Grid view attachment cards also show a small top-right colored marker
+using the same status slug, so the grid can be scanned without opening
+each attachment popup.
 Values shown are read directly from `network_media_objects.status`;
 in Phase 2's synchronous flow the only statuses ever actually seen are
 "not yet pushed," "offloaded," or "failed" — `queued`/`pushing`/

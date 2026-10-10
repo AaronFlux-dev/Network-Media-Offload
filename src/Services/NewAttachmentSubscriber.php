@@ -8,6 +8,7 @@ use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
+use NetworkMediaOffload\Support\AttachmentFiles;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -48,6 +49,17 @@ final class NewAttachmentSubscriber
         // edit. See its docblock for why this exists.
         AttachmentEditedSubscriber::markCreatedThisRequest($blogId, $attachmentId);
 
+        // Tracked from the moment the post row exists, regardless of
+        // whether it can be auto-queued yet — a row defaulting to
+        // `local_only` displays identically to "no row at all"
+        // everywhere in this plugin (see
+        // MediaObjectRepository::statusCountsForSite()'s "no row yet
+        // counts as local_only" handling), but a *real* row is what
+        // lets AttachmentEditedSubscriber's own precondition check
+        // pick this attachment up correctly on a later genuine edit —
+        // it only ever acts on an attachment it can already find.
+        $mediaObject = $this->objects->findOrCreate($blogId, $attachmentId);
+
         $siteSettings = $this->siteSettings->get($blogId);
 
         if (! $siteSettings->enabled) {
@@ -60,7 +72,22 @@ final class NewAttachmentSubscriber
             return;
         }
 
-        $mediaObject = $this->objects->findOrCreate($blogId, $attachmentId);
+        // Safety Rule 11: add_attachment fires as soon as the post row
+        // is inserted, not necessarily after the binary file lands on
+        // disk (deferred importers, remote-URL media imports, some
+        // page-builder upload flows). RetryPolicy treats `no_local_file`
+        // as a permanent, unretryable failure, so enqueuing a job here
+        // before there's anything to push would flip a perfectly fine,
+        // still-arriving upload to a false `Failed` with no way to
+        // self-correct. Leaving it at `local_only` instead means the
+        // Media Library correctly shows "Not yet pushed" until a real
+        // trigger (a later edit, once the file actually exists, or
+        // "push existing media") queues it. Same precondition
+        // `AttachmentEditedSubscriber` already has for the same reason.
+        if (AttachmentFiles::forAttachment($attachmentId) === []) {
+            return;
+        }
+
         $this->jobs->create($blogId, $mediaObject->id, $mediaObject->currentRevision);
         $this->objects->markQueued($mediaObject->id);
     }

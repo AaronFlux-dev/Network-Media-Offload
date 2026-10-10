@@ -82,19 +82,26 @@ final class JobDispatcher
         // offloaded — a concurrent cleanup already handled it, or it
         // was reverted since this job was queued.
         if (! $mediaObject->isOffloaded()) {
-            $this->jobs->markDone($job->id);
+            $this->jobs->markDone($job->id, $job->lockToken);
 
             return;
         }
 
         if ($this->localCopyRemover->remove($job->blogId, $mediaObject->attachmentId)) {
-            $this->jobs->markDone($job->id);
+            $this->jobs->markDone($job->id, $job->lockToken);
 
             return;
         }
 
+        // Not re-checked against a fresh MediaObject the way the push
+        // path's failure branch is below: removal is naturally
+        // idempotent (LocalCopyRemover re-checks isOffloaded() and the
+        // file's own existence every time it runs), so a stale-lock
+        // double-run here just repeats a harmless no-op rather than
+        // overwriting a verified success the way a push failure could.
         $this->jobs->markFailed(
             $job->id,
+            $job->lockToken,
             $job->attempts,
             $maxAttempts,
             'local_delete_failed',
@@ -104,20 +111,26 @@ final class JobDispatcher
 
     private function processPushJob(MediaJob $job, MediaObject $mediaObject, int $maxAttempts): void
     {
-        if ($mediaObject->isOffloaded()) {
-            // Found live during Phase 5 hardening: an attachment
-            // pushed manually (bypassing the queue) while its own
-            // auto-enqueued job was still sitting `pending` ends up
-            // here once that job is finally claimed. Without this
-            // check, markPushing() below would overwrite the
-            // already-correct `offloaded` status, and
-            // PushAttachmentService would re-run against a local file
-            // that retention may have already removed — turning a
-            // real success into a false "no local file" failure. This
-            // must run before markPushing(), not after — by the time
-            // push() itself re-checks, markPushing() has already
-            // destroyed the information it needed.
-            $this->jobs->markDone($job->id);
+        // Re-fetched fresh rather than trusting the copy handed in —
+        // it was read moments earlier, in processJob(), and even that
+        // small a gap is enough for a concurrent manual push, or
+        // another worker that reclaimed this exact job's stale lock,
+        // to have already finished it (H3, plan/07-OPEN-QUESTIONS.md
+        // #24 — a narrower version of the same race the check below
+        // guards against, just before any work starts instead of
+        // after). Found live during Phase 5 hardening: an attachment
+        // pushed manually while its own auto-enqueued job was still
+        // sitting `pending` ends up here once that job is finally
+        // claimed. Without this check, markPushing() below would
+        // overwrite the already-correct `offloaded` status, and
+        // PushAttachmentService would re-run against a local file that
+        // retention may have already removed — turning a real success
+        // into a false "no local file" failure. This must run before
+        // markPushing(), not after — by the time push() itself
+        // re-checks, markPushing() has already destroyed the
+        // information it needed.
+        if (($this->objects->findById($mediaObject->id) ?? $mediaObject)->isOffloaded()) {
+            $this->jobs->markDone($job->id, $job->lockToken);
 
             return;
         }
@@ -127,7 +140,31 @@ final class JobDispatcher
         $result = $this->pushAttachmentService->push($job->blogId, $mediaObject->attachmentId);
 
         if ($result->success) {
-            $this->jobs->markDone($job->id);
+            // If this worker's lock was reclaimed as stale mid-push and
+            // reassigned, this no-ops instead of overwriting whatever
+            // the worker that now actually owns the row already
+            // recorded (H3, plan/07-OPEN-QUESTIONS.md #24) — harmless
+            // either way, since the object itself is already correctly
+            // `offloaded` regardless of which worker's job-row update
+            // wins.
+            $this->jobs->markDone($job->id, $job->lockToken);
+
+            return;
+        }
+
+        // H3 (plan/07-OPEN-QUESTIONS.md #24): re-check the object
+        // fresh, not the copy fetched before push() ran (which could
+        // have taken long enough for a stale-lock reclaim and a second
+        // worker to finish first). Without this, a slow worker's late
+        // failure could unconditionally overwrite an object another
+        // worker already correctly verified and marked `offloaded` —
+        // the exact same "leftover job racing a real success" shape as
+        // the isOffloaded() check at the top of this method, just
+        // checked again after doing the work instead of only before it.
+        $freshMediaObject = $this->objects->findById($mediaObject->id);
+
+        if ($freshMediaObject !== null && $freshMediaObject->isOffloaded()) {
+            $this->jobs->markDone($job->id, $job->lockToken);
 
             return;
         }
@@ -142,8 +179,12 @@ final class JobDispatcher
         // display gets stuck showing "Pushing…" forever.
         $this->objects->markFailed($mediaObject->id, $result->errorCode ?? 'push_failed', $result->message);
 
+        // If the lock was lost, some other worker already finalized
+        // this exact job row — its own outcome already stands, and
+        // this no-ops rather than overwriting it.
         $this->jobs->markFailed(
             $job->id,
+            $job->lockToken,
             $job->attempts,
             $maxAttempts,
             $result->errorCode ?? 'push_failed',

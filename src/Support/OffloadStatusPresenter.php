@@ -86,6 +86,17 @@ final class OffloadStatusPresenter
     }
 
     /**
+     * @return array{slug: string, label: string}
+     */
+    public static function data(?MediaObject $mediaObject): array
+    {
+        return [
+            'slug' => self::statusSlug($mediaObject),
+            'label' => self::label($mediaObject),
+        ];
+    }
+
+    /**
      * `label()` wrapped as a colored pill — the one markup
      * implementation every display surface (list column, Grid popup,
      * edit screen) uses, so the wording and the styling never drift

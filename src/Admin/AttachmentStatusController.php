@@ -42,6 +42,7 @@ final class AttachmentStatusController
         add_filter('manage_upload_columns', [$this, 'addColumn']);
         add_action('manage_media_custom_column', [$this, 'renderColumn'], 10, 2);
         add_filter('attachment_fields_to_edit', [$this, 'addStatusField'], 10, 2);
+        add_filter('wp_prepare_attachment_for_js', [$this, 'addStatusToAttachmentJson'], 10, 2);
         add_action('admin_enqueue_scripts', [$this, 'maybeEnqueueAssets']);
     }
 
@@ -136,6 +137,22 @@ final class AttachmentStatusController
         ];
 
         return $formFields;
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     * @return array<string, mixed>
+     */
+    public function addStatusToAttachmentJson(array $response, \WP_Post $attachment): array
+    {
+        if ($attachment->post_type !== 'attachment' || ! $this->isCurrentSiteConnected()) {
+            return $response;
+        }
+
+        $mediaObject = $this->objects->findByAttachment(get_current_blog_id(), $attachment->ID);
+        $response['networkMediaOffloadStatus'] = OffloadStatusPresenter::data($mediaObject);
+
+        return $response;
     }
 
     private function isCurrentSiteConnected(): bool

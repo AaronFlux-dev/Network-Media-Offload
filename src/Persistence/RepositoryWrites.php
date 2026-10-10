@@ -27,12 +27,35 @@ trait RepositoryWrites
      */
     private function touchedUpdate(string $table, int $id, array $data, array $formats): void
     {
+        $this->touchedUpdateIfMatches($table, ['id' => $id], ['%d'], $data, $formats);
+    }
+
+    /**
+     * Same shape as `touchedUpdate()`, but matches on whatever `$where`
+     * the caller needs — e.g. an owned lock token, not just the row's
+     * `id` — and reports whether a row actually changed. Needed
+     * wherever "only apply this if the caller still owns the row"
+     * (`MediaJobRepository::markDone()`/`markFailed()` against
+     * `lock_token`) has to be the same atomic `UPDATE`'s `WHERE`, not a
+     * separate `SELECT`-then-`UPDATE` that would just reintroduce the
+     * kind of race `upsertOnUniqueKey()`'s docblock already warns
+     * about. See `plan/07-OPEN-QUESTIONS.md` #24.
+     *
+     * @param array<string, mixed> $where
+     * @param array<int, string> $whereFormats
+     * @param array<string, mixed> $data
+     * @param array<int, string> $formats
+     */
+    private function touchedUpdateIfMatches(string $table, array $where, array $whereFormats, array $data, array $formats): bool
+    {
         global $wpdb;
 
         $data['updated_at'] = current_time('mysql');
         $formats[] = '%s';
 
-        $wpdb->update($table, $data, ['id' => $id], $formats, ['%d']);
+        $result = $wpdb->update($table, $data, $where, $formats, $whereFormats);
+
+        return $result !== false && $result > 0;
     }
 
     /**
