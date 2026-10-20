@@ -187,10 +187,12 @@ and two settings the site's own admin controls:
   and "push existing media" below all still work) — it only stops new
   uploads from being queued automatically.
 - **Rewrite embedded uploads links** — on/off for frontend rendered
-  content that contains direct `/wp-content/uploads/` links. It does
-  not run in wp-admin, AJAX, REST, or Elementor editor/preview
-  contexts, and it does not disable the normal WordPress attachment URL
-  serving for already-offloaded media.
+  content that contains direct `/wp-content/uploads/` links, including
+  the inline `@font-face` stylesheet Elementor Pro's Custom Fonts
+  feature prints on every page. It does not run in wp-admin, AJAX,
+  REST, or Elementor editor/preview contexts, and it does not disable
+  the normal WordPress attachment URL serving for already-offloaded
+  media.
 
 **Push existing media to bucket** pushes everything on the site not
 yet offloaded, through the same job queue Phase 3 built — not a

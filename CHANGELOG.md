@@ -332,6 +332,18 @@ logged and when.
   the review popup" logic. See `plan/07-OPEN-QUESTIONS.md` #37.
 
 ### Fixed
+- Post-Phase-5: Elementor Pro's Custom Fonts feature prints its
+  `@font-face` CSS as one inline stylesheet
+  (`elementor-pro-custom-fonts-inline-css`) built once when a font is
+  saved, rather than calling `wp_get_attachment_url()` again on every
+  render — so once local retention removed a font file, the URL
+  filters already in place never got a chance to run and the browser
+  404'd on the stale local path. Now rewritten the same way other
+  embedded `/wp-content/uploads/` links already are, via the existing
+  "Rewrite embedded uploads links" setting. Also closes a related gap
+  in that same rewriter: an unquoted CSS `url(...)` reference (no
+  surrounding quotes) was not matched before this fix, only quoted or
+  whitespace/HTML-delimited ones.
 - Post-Phase-5: dedicated-mode Test Connection now falls back to saved
   per-site bucket names when the AJAX request does not include the
   dedicated bucket table, instead of treating the missing POST key as

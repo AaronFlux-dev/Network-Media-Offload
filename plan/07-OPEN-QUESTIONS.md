@@ -1526,6 +1526,62 @@ different, already-well-served problem (dedicated thumbnail-regeneration
 plugins exist for it) and not something this plugin's bucket-safety
 focus needs to also own.
 
+**49. Elementor Pro's Custom Fonts stylesheet keeps pointing at local
+files after retention removes them.** Reported directly: a site using
+Elementor Pro's Custom Fonts feature lost those fonts once their files
+were offloaded and the local copy removed, with a broken-looking page
+(browser falling back to a system font) and no error anywhere in this
+plugin.
+
+Traced to how that feature actually works, not assumed: Elementor Pro
+builds one `@font-face` CSS block per saved font and registers it as a
+single inline stylesheet via `wp_add_inline_style()` on a
+`elementor-pro-custom-fonts` handle — which is why it always prints as
+`<style id='elementor-pro-custom-fonts-inline-css'>`, the literal id
+reported. That CSS is assembled once, when the font is saved, not
+rebuilt on every page load — so it never calls
+`wp_get_attachment_url()` (or anything else this plugin's own
+`AttachmentUrlResolver::filterAttachmentUrl()` could intercept) at
+render time. The URLs baked into it are just as static as a direct
+`/wp-content/uploads/` link hardcoded into post content — confirmed
+against a public GitHub issue on Elementor's own tracker describing
+the same static-URL behavior for this exact feature.
+
+Decided: this is the same problem `AttachmentUrlResolver`'s embedded-
+content-URL rewriter (#42) already solves, just in a `<style>` block
+WordPress prints directly rather than in `the_content` or a widget.
+Reusing that rewriter outright — new setting, new status, or new UI —
+avoids a second implementation of the same uploads-URL-to-bucket-URL
+logic. The one piece that doesn't already exist: a way to intercept
+this specific inline stylesheet before WordPress prints it. Core's own
+`WP_Styles::print_inline_style()` has no filter on the raw CSS before
+it's echoed, so instead of patching core behavior or guessing
+Elementor Pro's own internal hook names, `AttachmentUrlResolver` now
+hooks the well-defined, version-stable `wp_print_styles` action — which
+`wp_print_styles()` (the function WordPress itself hooks to `wp_head`
+at priority 8) fires immediately before it calls `$wp_styles->do_items()`
+and actually prints anything — at `PHP_INT_MAX`, so it always runs
+after every enqueue-time hook (Elementor Pro's included) has already
+registered its inline style data, and rewrites
+`wp_styles()->registered['elementor-pro-custom-fonts']->extra['after']`
+in place before it's printed. Gated behind the same per-site "Rewrite
+embedded uploads links" setting (and the same admin/AJAX/REST/editor
+exclusions) the rest of the content rewriter already uses — this is
+the same kind of rewrite, so it gets the same off-switch rather than a
+second one.
+
+Found while implementing, not assumed: the existing rewriter's regex
+excluded `(` from the characters allowed to immediately precede a
+match, and excluded quotes/angle-brackets/whitespace (but not `)`)
+from the path itself — both correct for the post-content/widget/JSON
+cases it was built for, but wrong for an unquoted CSS reference like
+`url(/wp-content/uploads/font.woff2)`, where `(` is the only thing
+before the path and `)` immediately follows it with no delimiter in
+between. Fixed by also excluding `(` and `)` from both — safe for every
+existing case too, since WordPress's own `sanitize_file_name()` strips
+parens from every uploaded filename, so neither character can ever be
+part of a real uploads path this plugin would need to match.
+
 **50. Phase 6 verified live against a real WordPress multisite install
 and a real, disposable DigitalOcean Spaces bucket** (`spacestest`,
 `nyc3`), driving every action through its real wp-admin entry point
@@ -1678,4 +1734,3 @@ leftover `push_attachment` job was gone immediately after deletion
 object was independently confirmed gone, and the attachment did not
 appear in "Needs attention" at all. Full PHPUnit suite green throughout
 (66 tests).
-

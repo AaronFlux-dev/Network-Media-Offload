@@ -24,6 +24,7 @@ if (! defined('ABSPATH')) {
 final class AttachmentUrlResolver
 {
     private const ELEMENTOR_INLINE_SVG_META_KEY = '_elementor_inline_svg';
+    private const ELEMENTOR_CUSTOM_FONTS_STYLE_HANDLE = 'elementor-pro-custom-fonts';
 
     public function __construct(
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
@@ -43,6 +44,7 @@ final class AttachmentUrlResolver
         add_filter('widget_text', [$this, 'filterContent'], 100);
         add_filter('widget_text_content', [$this, 'filterContent'], 100);
         add_filter('elementor/frontend/the_content', [$this, 'filterContent'], 100);
+        add_action('wp_print_styles', [$this, 'rewriteElementorCustomFontsInlineStyle'], PHP_INT_MAX);
     }
 
     public function filterAttachmentUrl(string $url, int $attachmentId): string
@@ -177,6 +179,43 @@ final class AttachmentUrlResolver
         $content = $this->replaceContentUrls($content, true);
 
         return $content;
+    }
+
+    /**
+     * Elementor Pro's Custom Fonts module bakes each font file's
+     * resolved URL into this one inline stylesheet's `@font-face` rules
+     * when the font is saved, rather than calling
+     * wp_get_attachment_url() again on every render — so once local
+     * retention removes the font file, the URL filters above never get
+     * a chance to point it at the bucket, and the browser 404s on the
+     * stale local path. Rewritten the same way embedded content URLs
+     * already are, since this is the same "static uploads URL baked
+     * into rendered output" problem, just in a `<style>` block instead
+     * of post content.
+     */
+    public function rewriteElementorCustomFontsInlineStyle(): void
+    {
+        if (! $this->shouldRewriteContentUrls()) {
+            return;
+        }
+
+        $styles = wp_styles();
+        $handle = self::ELEMENTOR_CUSTOM_FONTS_STYLE_HANDLE;
+
+        if (! isset($styles->registered[$handle])) {
+            return;
+        }
+
+        $inlineStyles = $styles->registered[$handle]->extra['after'] ?? null;
+
+        if (! is_array($inlineStyles) || $inlineStyles === []) {
+            return;
+        }
+
+        $styles->registered[$handle]->extra['after'] = array_map(
+            fn ($css) => is_string($css) ? $this->replaceContentUrls($css, false) : $css,
+            $inlineStyles
+        );
     }
 
     private function shouldRewriteContentUrls(): bool
@@ -352,11 +391,17 @@ final class AttachmentUrlResolver
             return $content;
         }
 
-        $boundary = '(?<![A-Za-z0-9._~:\/?\#\[\]@!$&()*+,;=%-])';
+        // Parens are excluded from both the boundary and the path
+        // itself (not just quotes/whitespace/angle-brackets) so an
+        // unquoted CSS url(/wp-content/uploads/...) is matched too —
+        // WordPress's own sanitize_file_name() strips parens from every
+        // uploaded filename, so neither can ever be a real path
+        // character here.
+        $boundary = '(?<![A-Za-z0-9._~:\/?\#\[\]@!$&*+,;=%-])';
         $origin = $slashesEscaped
-            ? '(?:(?:https?:)?\\\\/\\\\/[^"\'<>\s]*?)?'
-            : '(?:(?:https?:)?//[^"\'<>\s]*?)?';
-        $pattern = '#' . $boundary . '(?P<url>' . $origin . preg_quote($uploadsMarker, '#') . '(?P<path>[^"\'<>\s]+))#';
+            ? '(?:(?:https?:)?\\\\/\\\\/[^"\'<>\s()]*?)?'
+            : '(?:(?:https?:)?//[^"\'<>\s()]*?)?';
+        $pattern = '#' . $boundary . '(?P<url>' . $origin . preg_quote($uploadsMarker, '#') . '(?P<path>[^"\'<>\s()]+))#';
 
         return (string) preg_replace_callback($pattern, function (array $matches) use ($slashesEscaped): string {
             [$relativePath, $suffix] = $this->splitMatchedUrlPath($matches['path'], $slashesEscaped);

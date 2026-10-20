@@ -47,6 +47,13 @@ namespace NetworkMediaOffload\Services {
         return false;
     }
 
+    function wp_styles()
+    {
+        global $__nmo_test_wp_styles;
+
+        return $__nmo_test_wp_styles;
+    }
+
     function wp_remote_retrieve_response_code($response): int
     {
         return (int) ($response['response']['code'] ?? 0);
@@ -108,6 +115,7 @@ namespace NetworkMediaOffload\Tests\Unit {
             global $__nmo_test_is_admin;
             global $__nmo_test_wp_doing_ajax;
             global $__nmo_test_wp_is_serving_rest_request;
+            global $__nmo_test_wp_styles;
 
             $wpdb = new class {
                 public string $base_prefix = 'wp_';
@@ -213,6 +221,7 @@ namespace NetworkMediaOffload\Tests\Unit {
             $__nmo_test_is_admin = false;
             $__nmo_test_wp_doing_ajax = false;
             $__nmo_test_wp_is_serving_rest_request = false;
+            $__nmo_test_wp_styles = null;
             \Elementor\Plugin::$instance = null;
         }
 
@@ -228,6 +237,7 @@ namespace NetworkMediaOffload\Tests\Unit {
             global $__nmo_test_is_admin;
             global $__nmo_test_wp_doing_ajax;
             global $__nmo_test_wp_is_serving_rest_request;
+            global $__nmo_test_wp_styles;
 
             $__nmo_test_attachment_metadata = [];
             $__nmo_test_attachment_mime_types = [];
@@ -239,6 +249,7 @@ namespace NetworkMediaOffload\Tests\Unit {
             $__nmo_test_is_admin = false;
             $__nmo_test_wp_doing_ajax = false;
             $__nmo_test_wp_is_serving_rest_request = false;
+            $__nmo_test_wp_styles = null;
             \Elementor\Plugin::$instance = null;
         }
 
@@ -438,6 +449,78 @@ namespace NetworkMediaOffload\Tests\Unit {
             $content = '<a href="/wp-content/uploads/2025/09/icon.svg">Download</a>';
 
             $this->assertSame($content, (new AttachmentUrlResolver())->filterContent($content));
+        }
+
+        public function test_elementor_custom_fonts_inline_style_urls_are_rewritten(): void
+        {
+            global $__nmo_test_wp_styles;
+
+            $__nmo_test_wp_styles = (object) [
+                'registered' => [
+                    'elementor-pro-custom-fonts' => (object) [
+                        'extra' => [
+                            'after' => [
+                                "@font-face{font-family:\"My Font\";"
+                                    . "src:url('http://spaces-sync.local/wp-content/uploads/2025/09/icon.svg') format('woff2');}",
+                                "@font-face{font-family:\"Other Font\";"
+                                    . "src:url(http://spaces-sync.local/wp-content/uploads/2025/09/icon.svg) format('woff2');}",
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+
+            (new AttachmentUrlResolver())->rewriteElementorCustomFontsInlineStyle();
+
+            $this->assertSame(
+                [
+                    "@font-face{font-family:\"My Font\";"
+                        . "src:url('https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg') format('woff2');}",
+                    "@font-face{font-family:\"Other Font\";"
+                        . "src:url(https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg) format('woff2');}",
+                ],
+                $__nmo_test_wp_styles->registered['elementor-pro-custom-fonts']->extra['after']
+            );
+        }
+
+        public function test_elementor_custom_fonts_inline_style_left_alone_when_handle_not_registered(): void
+        {
+            global $__nmo_test_wp_styles;
+
+            $__nmo_test_wp_styles = (object) ['registered' => []];
+
+            (new AttachmentUrlResolver())->rewriteElementorCustomFontsInlineStyle();
+
+            $this->assertSame([], $__nmo_test_wp_styles->registered);
+        }
+
+        public function test_elementor_custom_fonts_inline_style_left_alone_when_setting_is_disabled(): void
+        {
+            global $__nmo_test_wp_styles;
+            global $__nmo_test_site_settings_row;
+
+            $__nmo_test_site_settings_row = [
+                'blog_id' => 7,
+                'dedicated_bucket_name' => '',
+                'dedicated_delivery_domain' => null,
+                'retention_policy' => 'remove_after_verified',
+                'enabled' => 1,
+                'rewrite_embedded_upload_urls' => 0,
+            ];
+
+            $css = "@font-face{src:url('http://spaces-sync.local/wp-content/uploads/2025/09/icon.svg');}";
+            $__nmo_test_wp_styles = (object) [
+                'registered' => [
+                    'elementor-pro-custom-fonts' => (object) ['extra' => ['after' => [$css]]],
+                ],
+            ];
+
+            (new AttachmentUrlResolver())->rewriteElementorCustomFontsInlineStyle();
+
+            $this->assertSame(
+                [$css],
+                $__nmo_test_wp_styles->registered['elementor-pro-custom-fonts']->extra['after']
+            );
         }
     }
 }
