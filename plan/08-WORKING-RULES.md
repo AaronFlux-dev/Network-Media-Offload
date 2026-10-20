@@ -45,7 +45,7 @@ future phase will add. If Phase 3 (automatic new-upload offload) isn't
 built yet, the README doesn't mention it as something the plugin does.
 
 Update it at the close of every phase in `06-ROADMAP.md`, before that
-phase is considered done (see §4 below).
+phase is considered done (see §6 below).
 
 Minimum contents once there's something to say:
 - What the plugin does, in plain language.
@@ -80,7 +80,49 @@ a product change).
 change, any new setting, any fixed bug — especially anything touching
 a rule in `02-SAFETY.md`.
 
-## 4. Periodic independent audits
+## 4. Migration/repair scripts for anything beyond automatic migration
+
+`Schema::maybeMigrate()` already handles ordinary schema evolution on
+its own, automatically, the moment new code loads — no manual step,
+covered in `01-ARCHITECTURE-AND-DATA.md`. Most changes don't need
+anything more than that: `status`/`job_type` columns are free-text
+`VARCHAR`, so a new value (a new status, a new job type) never needs a
+migration at all, and a straightforward backfill belongs as its own
+method inside `Schema::migrate()` (see its existing
+`backfill*`/`migrate*` methods) so it runs unattended, not as a
+separate script someone has to remember to execute.
+
+Write a script under `scripts/` instead — as part of the same piece of
+work that makes the change, not a follow-up — only when fixing or
+deploying something requires an action `Schema::migrate()` genuinely
+can't take unattended: recovering specific rows a bug already left in
+a bad state before the fix landed, re-deriving a value from an
+external system (the bucket) rather than a pure DB read, or anything
+an admin should be able to review/scope/approve before it runs rather
+than have happen silently on the next page load.
+
+Follow the pattern already established in this folder (e.g.
+`scripts/repair-no-local-file-failures.php`), not a one-off shape per
+script:
+- A WP-CLI `wp eval-file` script — refuses to run at all unless
+  `WP_CLI` is defined, never a raw PHP file meant to be hit over HTTP
+  or run bare.
+- **Dry-run by default.** Reports exactly what it would change and
+  changes nothing until re-run with an explicit `--execute` flag.
+- Re-checks each row's live state at execute time, not just whatever
+  it saw during the dry-run scan — something else (a real push, a
+  manual edit, another admin) may have already moved it on since.
+- Scoped filters (`--blog-id`, `--limit`, etc.) wherever it's plausible
+  an admin would want to run it against one site or a bounded batch
+  first, rather than the whole network in one pass.
+- Explicit, line-by-line reporting via `WP_CLI::log()` /
+  `WP_CLI::success()` / `WP_CLI::warning()` — never a silent change.
+
+Log it in `CHANGELOG.md` like any other change, and reference it from
+the `07-OPEN-QUESTIONS.md` entry for whatever it's fixing or enabling,
+the same way existing repair scripts are already cross-referenced.
+
+## 5. Periodic independent audits
 
 At meaningful milestones (end of a phase, before a release, after a
 run of related feature work), run a code audit by a reviewer with no
@@ -95,7 +137,7 @@ fresh read catches what a spec-anchored review won't. Findings get
 logged in `07-OPEN-QUESTIONS.md` and fixed or explicitly deferred with
 a stated reason — never left silently unaddressed.
 
-## 5. Definition of done for a phase
+## 6. Definition of done for a phase
 
 A phase in `06-ROADMAP.md` isn't done because its exit condition
 technically passed. It's done when, additionally:
@@ -105,6 +147,10 @@ technically passed. It's done when, additionally:
 2. `README.md` describes only what's actually usable right now.
 3. `CHANGELOG.md` has entries for what changed in that phase.
 4. No rule in `02-SAFETY.md` was weakened to get there.
+5. If anything in the phase needs action on an already-live install
+   beyond what `Schema::maybeMigrate()` already does automatically, a
+   `scripts/` migration/repair script covers it (see §4) — not a note
+   to "remember to run something by hand" when it ships.
 
-If any of these four are missing, the phase isn't finished yet, even
+If any of these five are missing, the phase isn't finished yet, even
 if the feature works.
