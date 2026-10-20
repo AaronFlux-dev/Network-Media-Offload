@@ -38,4 +38,19 @@ final class MediaObject
     {
         return $this->status === 'offloaded';
     }
+
+    /**
+     * Whether a manual "Push to bucket" trigger (row action, Grid
+     * popup/edit screen button) makes sense for this attachment right
+     * now. False once it's `offloaded` (nothing left to push) or
+     * `missing` (Phase 6's audit found nothing on either side — there's
+     * no local file to push either, so the button would only ever fail
+     * with "no local file to push"; see plan/07-OPEN-QUESTIONS.md #47).
+     * True for every other status, including `failed`, where pushing
+     * again is exactly the recovery path.
+     */
+    public function canBePushed(): bool
+    {
+        return ! in_array($this->status, ['offloaded', 'missing'], true);
+    }
 }

@@ -125,6 +125,29 @@ final class MediaObjectRepository
     }
 
     /**
+     * Every currently-offloaded attachment on a site, regardless of
+     * `has_local_copy` — the Phase 6 audit's candidate set. Deliberately
+     * not `findAttachmentIdsForStatusFilter($blogId, 'offloaded')`: that
+     * method's `offloaded` option is one specific filter-dropdown value
+     * (has_local_copy = 0 only, paired with a separate
+     * `offloaded_local_intact` option for the other half) — the audit
+     * needs every offloaded attachment, not one half of them.
+     *
+     * @return array<int, int>
+     */
+    public function findOffloadedAttachmentIdsForSite(int $blogId): array
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_col($wpdb->prepare(
+            'SELECT attachment_id FROM ' . Tables::objects() . " WHERE blog_id = %d AND status = 'offloaded'",
+            $blogId
+        ));
+
+        return array_map('intval', $rows);
+    }
+
+    /**
      * Resolves one `OffloadStatusFilter` option to the matching
      * attachment IDs on this site — the same query shape as
      * `findUnoffloadedAttachmentIdsForSite()` for `not_yet_pushed`
@@ -178,7 +201,7 @@ final class MediaObjectRepository
      * here yet (never touched) count as `local_only`, same as an
      * explicit row in that state.
      *
-     * @return array{local_only: int, queued: int, pushing: int, offloaded: int, failed: int}
+     * @return array{local_only: int, queued: int, pushing: int, offloaded: int, failed: int, missing: int}
      */
     public function statusCountsForSite(int $blogId): array
     {
@@ -199,7 +222,7 @@ final class MediaObjectRepository
             $blogId
         ), ARRAY_A);
 
-        $counts = ['local_only' => 0, 'queued' => 0, 'pushing' => 0, 'offloaded' => 0, 'failed' => 0];
+        $counts = ['local_only' => 0, 'queued' => 0, 'pushing' => 0, 'offloaded' => 0, 'failed' => 0, 'missing' => 0];
         $touched = 0;
 
         foreach ($rows as $row) {
@@ -226,6 +249,14 @@ final class MediaObjectRepository
     }
 
     /**
+     * Failed pushes, plus (Phase 6) any attachment whose deletion failed
+     * to clean up its bucket files — a `deleted_locally` row still
+     * carrying a `remote_delete_failed` last error. The latter has no
+     * WordPress attachment left to look up, so the "Needs attention"
+     * view branches its File/Retry columns on `status` rather than
+     * assuming every row here is a live, pushable attachment. See
+     * plan/07-OPEN-QUESTIONS.md #46.
+     *
      * @return array<int, MediaObject>
      */
     public function findFailedForSite(int $blogId): array
@@ -233,7 +264,30 @@ final class MediaObjectRepository
         global $wpdb;
 
         $rows = $wpdb->get_results($wpdb->prepare(
-            'SELECT * FROM ' . Tables::objects() . " WHERE blog_id = %d AND status = 'failed' ORDER BY updated_at DESC",
+            'SELECT * FROM ' . Tables::objects() . " WHERE blog_id = %d
+             AND (status = 'failed' OR (status = 'deleted_locally' AND last_error_code = 'remote_delete_failed'))
+             ORDER BY updated_at DESC",
+            $blogId
+        ), ARRAY_A);
+
+        return array_map(fn (array $row) => $this->fromRow($row), $rows);
+    }
+
+    /**
+     * Every attachment the Phase 6 audit found with neither a local
+     * file nor a bucket object — the per-site "Missing" section's data
+     * source, each row offering a **Remove attachment** action since
+     * there's nothing left anywhere to repair from. See
+     * plan/07-OPEN-QUESTIONS.md #47.
+     *
+     * @return array<int, MediaObject>
+     */
+    public function findMissingForSite(int $blogId): array
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_results($wpdb->prepare(
+            'SELECT * FROM ' . Tables::objects() . " WHERE blog_id = %d AND status = 'missing' ORDER BY updated_at DESC",
             $blogId
         ), ARRAY_A);
 
@@ -307,11 +361,37 @@ final class MediaObjectRepository
         $this->update($id, ['status' => 'deleted_locally'], ['%s']);
     }
 
+    /**
+     * Phase 6's audit found this attachment's main file in neither the
+     * local uploads directory nor the bucket — a dead end this plugin
+     * cannot repair from either side. See
+     * `01-ARCHITECTURE-AND-DATA.md` §3 and plan/07-OPEN-QUESTIONS.md #47.
+     */
+    public function markMissing(int $id): void
+    {
+        $this->update($id, ['status' => 'missing'], ['%s']);
+    }
+
     public function recordRemoteDeleteFailure(int $id, string $errorMessage): void
     {
         $this->update($id, [
             'last_error_code' => 'remote_delete_failed',
             'last_error_message' => $errorMessage,
+        ], ['%s', '%s']);
+    }
+
+    /**
+     * The counterpart to `recordRemoteDeleteFailure()` — nothing
+     * cleared this on a later successful retry, so a `deleted_locally`
+     * row that failed once but has since actually succeeded kept
+     * showing in "Needs attention" forever even though there was
+     * nothing left to do. See plan/07-OPEN-QUESTIONS.md #51.
+     */
+    public function clearRemoteDeleteFailure(int $id): void
+    {
+        $this->update($id, [
+            'last_error_code' => null,
+            'last_error_message' => null,
         ], ['%s', '%s']);
     }
 

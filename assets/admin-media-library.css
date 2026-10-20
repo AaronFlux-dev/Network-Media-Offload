@@ -48,6 +48,11 @@
     color: #b32d2e;
 }
 
+.nmo-status-pill--missing {
+    background: #1d2327;
+    color: #f0f0f1;
+}
+
 .upload-php .attachments .attachment,
 .upload-php .attachments .attachment .attachment-preview {
     position: relative;
@@ -89,4 +94,8 @@
 
 .nmo-grid-status-dot--failed {
     background: #d63638;
+}
+
+.nmo-grid-status-dot--missing {
+    background: #1d2327;
 }

@@ -29,9 +29,12 @@ if (! defined('ABSPATH')) {
  * plan/10-BUCKET-SYNC-COMPARISON.md §2.
  *
  * The row action is hidden once an attachment is already offloaded
- * (nothing to trigger), but the service itself still recognizes and
- * safely no-ops a push for one anyway — reachable via the Bulk Actions
- * entry on a mixed selection. See plan/07-OPEN-QUESTIONS.md #20.
+ * (nothing to trigger) or `missing` (Phase 6's audit found nothing on
+ * either side, so there's no local file to push either — see
+ * `MediaObject::canBePushed()`), but the service itself still
+ * recognizes and safely no-ops/fails a push for either case anyway —
+ * reachable via the Bulk Actions entry on a mixed selection. See
+ * plan/07-OPEN-QUESTIONS.md #20 and #47.
  */
 final class PushAttachmentController
 {
@@ -147,7 +150,7 @@ final class PushAttachmentController
 
         $mediaObject = $this->objects->findByAttachment(get_current_blog_id(), $post->ID);
 
-        if ($mediaObject !== null && $mediaObject->isOffloaded()) {
+        if ($mediaObject !== null && ! $mediaObject->canBePushed()) {
             return $actions;
         }
 

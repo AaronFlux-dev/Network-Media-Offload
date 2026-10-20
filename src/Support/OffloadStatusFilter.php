@@ -18,7 +18,11 @@ if (! defined('ABSPATH')) {
  * "Offloaded" (still just "Offloaded" here). See
  * plan/07-OPEN-QUESTIONS.md #35. `offloaded` and `offloaded_local_intact`
  * split what used to be one "Offloaded" option in two, matching the
- * presenter's own split — see plan/07-OPEN-QUESTIONS.md #36.
+ * presenter's own split — see plan/07-OPEN-QUESTIONS.md #36. `missing`
+ * (Phase 6's audit) needs no special-cased query in
+ * `MediaObjectRepository::findAttachmentIdsForStatusFilter()` — its
+ * generic status-match fallback already handles it. See
+ * plan/07-OPEN-QUESTIONS.md #47.
  */
 final class OffloadStatusFilter
 {
@@ -36,6 +40,7 @@ final class OffloadStatusFilter
             'offloaded' => __('Offloaded', 'network-media-offload'),
             'offloaded_local_intact' => __('Offloaded, local copy intact', 'network-media-offload'),
             'failed' => __('Failed', 'network-media-offload'),
+            'missing' => __('Missing', 'network-media-offload'),
         ];
     }
 

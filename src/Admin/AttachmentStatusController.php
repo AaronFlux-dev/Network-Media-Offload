@@ -121,9 +121,9 @@ final class AttachmentStatusController
 
         $html = OffloadStatusPresenter::pill($mediaObject);
 
-        $alreadyOffloaded = $mediaObject !== null && $mediaObject->isOffloaded();
+        $canPush = $mediaObject === null || $mediaObject->canBePushed();
 
-        if (! $alreadyOffloaded && current_user_can('upload_files')) {
+        if ($canPush && current_user_can('upload_files')) {
             $html .= ' <a href="' . esc_url(PushAttachmentController::buildPushUrl($post->ID)) . '" class="button button-small">'
                 . esc_html__('Push to bucket', 'network-media-offload')
                 . '</a>';

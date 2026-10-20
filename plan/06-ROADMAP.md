@@ -1,6 +1,6 @@
 # Roadmap
 
-Five phases. Each one produces something you can actually click on and
+Six phases. Each one produces something you can actually click on and
 see working before moving to the next.
 
 ## Phase 1 — Foundation + connection
@@ -131,9 +131,52 @@ Exit condition: both bucket modes work correctly across multiple
 sites, and the plugin survives every scenario in that failure-path
 list without violating any rule in `02-SAFETY.md`.
 
+## Phase 6 — Reconciliation and recovery
+
+Real usage after Phase 5 surfaced a gap this plan originally ruled
+out on purpose (`00-OVERVIEW.md`'s original scope list): nothing
+detects or recovers from a file disappearing from either side
+*outside* this plugin's own control — a bucket object deleted directly
+through the DigitalOcean dashboard, a local file deleted by something
+else on the server, or both at once. See `07-OPEN-QUESTIONS.md` #45
+for why this moved from "deliberately out of scope" to its own phase
+instead of staying excluded.
+
+- Attachment deletion's remote cleanup (`04-UPLOAD-AND-QUEUE-FLOW.md`
+  §6) moves from a synchronous bucket call inside the `delete_attachment`
+  hook to a queued `delete_remote_files` job, giving it the same
+  attempt-limited retry every other job type already has. A failed
+  cleanup surfaces in the per-site "Needs attention" section with its
+  own **Retry delete** action, instead of being recorded somewhere no
+  screen ever reads again. See `07-OPEN-QUESTIONS.md` #46.
+- **Audit this site**: an on-demand, per-site action checking every
+  offloaded attachment's main file against local disk and the bucket,
+  correcting `has_local_copy` where nothing's actually broken, and
+  surfacing a manual action (push again, or remove the attachment) for
+  the two cases that are. See `04-UPLOAD-AND-QUEUE-FLOW.md` §7 and
+  `07-OPEN-QUESTIONS.md` #47.
+- **Pull media back to server**: the reverse of "push existing media"
+  — restores any file verified in the bucket but missing locally,
+  never touching the bucket copy. See `07-OPEN-QUESTIONS.md` #47.
+- **Regenerate missing derivatives**: for an attachment with a local
+  original, restores (preferred, from a verified bucket copy) or
+  regenerates (via WordPress's own image-sizing, as a fallback) any
+  derivative size missing on disk. See `07-OPEN-QUESTIONS.md` #48.
+
+All four reuse the existing queue (`network_media_jobs`,
+`JobDispatcher`) and the existing review-table-then-progress-popup
+component (`BatchJobRunner`, `assets/admin-bulk-action-popup.js`) — no
+new UI pattern, no new background-processing mechanism, no new tables.
+
+Exit condition: a site admin can run an audit and get an honest,
+plain-language account of every offloaded attachment's actual state
+on both sides, repair whatever's repairable with an explicit button
+press, and the one case that's genuinely unrecoverable (missing
+everywhere) is named as such rather than silently left showing
+"Offloaded."
+
 ## What's still deliberately not in this roadmap
 
-Migration between buckets, reconciliation, restoration, private/signed
-media, WP-CLI, REST API. If any of these become necessary later,
-they're additive — nothing in this plan needs to be redesigned to add
-them.
+Migration between buckets, private/signed media, WP-CLI, REST API. If
+any of these become necessary later, they're additive — nothing in
+this plan needs to be redesigned to add them.

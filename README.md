@@ -42,8 +42,15 @@ pointing back at the bucket, independent of this plugin's own tables
 offloaded files with no way to retroactively free local disk space
 after a policy switch — a "Free local disk space" button, a matching
 Bulk Actions entry, and a tracked "does it still have a local copy"
-fact behind both now close that gap (#36). The rest of the plan lives
-in [`plan/`](plan/00-OVERVIEW.md); this file only describes what
+fact behind both now close that gap (#36). A sixth phase closes a
+different gap: nothing previously detected a file deleted outside the
+plugin entirely, directly from the bucket or directly off the server.
+**Audit this site**, **Pull media back to server**, and **Regenerate
+missing derivatives** (all on the per-site screen) now check for and
+repair that drift on demand, and deleting a WordPress attachment with
+"also delete from the bucket" turned on now retries through the real
+queue instead of a single synchronous attempt. The rest of the plan
+lives in [`plan/`](plan/00-OVERVIEW.md); this file only describes what
 actually works right now.
 
 ## Requirements
@@ -101,20 +108,21 @@ the attachment's post date is in a different month.
 
 A plain-language offload status, shown as a colored pill (Not yet
 pushed / Queued / Pushing… / Offloaded / **Offloaded, local copy
-intact** / Failed: *reason*), is shown in the list view's own column,
-and in the Grid view attachment details popup and the single
+intact** / Failed: *reason* / Missing), is shown in the list view's own
+column, and in the Grid view attachment details popup and the single
 attachment edit screen — those last two also have their own **Push to
-bucket** button (hidden once an attachment is already offloaded — see
-[`plan/07-OPEN-QUESTIONS.md`](plan/07-OPEN-QUESTIONS.md) #20), and are
-the only place that status is ever re-checked live against the actual
-file on disk before being shown (see "Freeing local disk space"
+bucket** button (hidden once an attachment is already offloaded, or
+"Missing" with nothing left anywhere to push — see
+[`plan/07-OPEN-QUESTIONS.md`](plan/07-OPEN-QUESTIONS.md) #20 and #47),
+and are the only place that status is ever re-checked live against the
+actual file on disk before being shown (see "Freeing local disk space"
 below) — the list view and the filter always trust the last known
 value, for speed. Grid view cards show a small colored status dot in
 the top-right corner for at-a-glance scanning. Both the list view and
 the Grid view also have a
 **Filter by offload status** dropdown (Not yet pushed / Queued /
-Pushing… / Offloaded / Offloaded, local copy intact / Failed), next to
-WordPress's own mime-type and date filters.
+Pushing… / Offloaded / Offloaded, local copy intact / Failed /
+Missing), next to WordPress's own mime-type and date filters.
 
 ### Automatic push on new upload
 
@@ -151,8 +159,12 @@ stops watching — anything already processed stays processed.
 Deleting a WordPress attachment also deletes it from the bucket only
 if the network admin has turned on "also delete from the bucket" —
 off by default, so deleted files' bucket copies are left in place with
-no built-in cleanup tool yet. New sites default to automatic
-offloading turned on; the first time a new site's own admin visits
+no built-in cleanup tool yet. When it's on, the removal goes through
+the same background queue every push does, so a failed attempt retries
+automatically instead of only ever trying once; if it still can't be
+removed after retrying, that shows up in the per-site "Needs attention"
+section with its own **Retry delete** action. New sites default to
+automatic offloading turned on; the first time a new site's own admin visits
 wp-admin, a dismissible notice explains this.
 
 ### Per-site screen
@@ -211,6 +223,38 @@ retroactively, both never touching the bucket copy either way:
   anything in the selection that isn't offloaded yet or already has no
   local copy is excluded automatically.
 
+### Reconciliation and recovery
+
+This plugin verifies a file once, at push time, and trusts that result
+afterward — it does not keep re-checking the bucket on its own. If
+something outside the plugin entirely deletes a file directly from the
+bucket, or directly from the server, nothing notices until one of
+these three per-site, on-demand actions is run. None of them run on a
+schedule, and none of them take a destructive action automatically —
+anything that needs one (pushing again, or removing an attachment with
+nothing left anywhere) gets its own button afterward instead.
+
+- **Audit this site** — checks every offloaded attachment's main file
+  against both this server and the bucket. If the local copy is simply
+  gone but the bucket copy is fine, nothing is actually broken (the
+  bucket copy is already being served automatically) and the status is
+  just quietly corrected. If the bucket copy is gone but the local
+  file is still there, the attachment reverts to "Not yet pushed" so
+  the existing **Push to bucket** button can push it again. If neither
+  side has it, the attachment's status becomes **Missing**, listed in
+  its own section with a **Remove attachment** action — there is
+  nothing left anywhere for this plugin to recover.
+- **Pull media back to server** — the reverse of "Push existing
+  media": downloads any file that's verified in the bucket but missing
+  from this server, back to where it was. The bucket copy is never
+  touched.
+- **Regenerate missing derivatives** — for an attachment whose
+  original file is still on this server, restores any missing size
+  from the bucket if a verified copy exists there, or regenerates it
+  from the original otherwise. Regenerating recreates every current
+  size from the original, not only the missing one(s) — WordPress has
+  no built-in way to regenerate just one size.
+
 ### One-off repair scripts
 
 The plugin does not expose a general WP-CLI command surface, but the
@@ -266,5 +310,5 @@ only this plugin's own local settings and offload history.
 ## What this plugin does not do
 
 See [`plan/00-OVERVIEW.md`](plan/00-OVERVIEW.md) for what's
-deliberately out of scope (migration between buckets, reconciliation,
-general WP-CLI commands, REST API, private/signed media, and so on).
+deliberately out of scope (migration between buckets, general WP-CLI
+commands, REST API, private/signed media, and so on).

@@ -8,6 +8,52 @@ logged and when.
 ## [Unreleased]
 
 ### Added
+- Phase 6: a per-site "Audit this site" action checks every offloaded
+  attachment's main file against both this server and the bucket.
+  Correcting a stale "has a local copy" flag happens silently; an
+  attachment whose bucket copy is gone but local file isn't reverts to
+  "Not yet pushed" so it can be pushed again; an attachment with
+  neither copy anywhere becomes "Missing," listed in its own section
+  with a "Remove attachment" action.
+- Phase 6: a per-site "Pull media back to server" action — the reverse
+  of "Push existing media" — downloads any file verified in the bucket
+  but missing from this server, without ever touching the bucket copy.
+- Phase 6: a per-site "Regenerate missing derivatives" action restores
+  a missing derivative size from a verified bucket copy first, falling
+  back to WordPress's own image regeneration only when no verified
+  copy exists for that file.
+- Phase 6: the per-site "Needs attention" section now also lists an
+  attachment whose deletion failed to remove its files from the
+  bucket, with its own "Retry delete" action.
+
+### Changed
+- Phase 6: deleting a WordPress attachment with "also delete from the
+  bucket" turned on now removes its bucket files through the same
+  background job queue every push uses (retrying automatically on
+  failure) instead of a single synchronous attempt made during the
+  deletion request itself.
+- Phase 6: the Media Library "Filter by offload status" dropdown (both
+  views) now has a "Missing" option.
+
+### Fixed
+- Phase 6: the "Push to bucket" row action, Grid popup button, and
+  single edit screen button were still shown for an attachment marked
+  "Missing" — clicking any of them always failed harmlessly ("no local
+  file to push"), since a Missing attachment has nothing local either,
+  but showing an action that can never succeed next to that status was
+  confusing. Now hidden for "Missing" the same way it already was for
+  "Offloaded."
+- Phase 6: a job left over from before an attachment was deleted (most
+  commonly: auto-queued on upload, never consumed because the file was
+  pushed manually first) could run afterward and silently overwrite the
+  attachment's "deleted" status back to "failed," turning its "Needs
+  attention" row into a dead link (a push action for a post that no
+  longer exists) instead of the correct "Retry delete." Any job still
+  pending for an attachment is now cancelled the moment it's deleted.
+- Phase 6: a "Retry delete" that eventually succeeded didn't clear the
+  note from its earlier failed attempt, so a fully-resolved deletion
+  kept showing in "Needs attention" forever.
+
 - Post-Phase-5: Media Library Grid view cards now show a small colored
   offload-status marker in the top-right corner for at-a-glance status
   scanning.

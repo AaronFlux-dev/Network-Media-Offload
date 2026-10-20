@@ -112,7 +112,7 @@ id
 blog_id
 attachment_id
 current_revision
-status                   (local_only | queued | pushing | verifying | offloaded | failed | deleted_locally)
+status                   (local_only | queued | pushing | verifying | offloaded | failed | deleted_locally | missing)
 created_at
 updated_at
 offloaded_at
@@ -131,7 +131,18 @@ admin views that one attachment individually, and never re-scanned
 for list-view rendering or the status filter. Backing a "Free local
 disk space" button and Bulk Actions entry that retroactively remove
 local copies retention alone can't reach (a policy switch only
-affects pushes from that point on).
+affects pushes from that point on). Phase 6's per-site audit is the
+other place this column gets corrected — across every offloaded
+attachment on the site at once, on demand, not only when an admin
+opens one attachment individually. See `07-OPEN-QUESTIONS.md` #47.
+
+`missing` (Phase 6) means the audit checked this attachment's main
+file against both the local disk and the bucket and found it in
+neither place. It's a dead end this plugin cannot self-heal — there is
+no copy anywhere to push, pull, or regenerate from — so it's the one
+status that surfaces a destructive action (removing the orphaned
+WordPress attachment outright) rather than a repair action. See
+`07-OPEN-QUESTIONS.md` #47.
 
 ### `network_media_object_files` (one row per physical file — current attachment file + each derivative + WordPress-retained original image)
 
@@ -157,7 +168,8 @@ updated_at
 
 ```text
 id
-job_type                 (push_attachment — one job type for v1)
+job_type                 (push_attachment | remove_local_copy | delete_remote_files |
+                          audit_attachment | pull_attachment | regenerate_derivatives)
 blog_id
 media_object_id
 revision
@@ -202,8 +214,43 @@ its bucket object identify each other without these tables — see
   computed by counting `network_media_objects` rows by status for the
   site in question. A formal "operation" abstraction is overkill for
   one bulk action (push existing media).
-- **One job type, not several.** `push_attachment` does upload +
-  verify as a single job. Splitting "upload" and "verify" into
-  separate job types adds a generality this plugin doesn't need.
+- **One job type per distinct kind of background work, not a split
+  for every sub-step of one kind.** `push_attachment` does upload +
+  verify as a single job — splitting those two into separate job types
+  adds a generality this plugin doesn't need. `remove_local_copy`
+  (Phase 5's retroactive cleanup) and Phase 6's `delete_remote_files`,
+  `audit_attachment`, `pull_attachment`, and `regenerate_derivatives`
+  are each a genuinely different operation against a genuinely
+  different target, not a finer-grained slice of pushing — that's why
+  each gets its own `job_type` rather than overloading
+  `push_attachment` with a mode flag. All of them run through the same
+  `network_media_jobs` table and `JobDispatcher`, per §2's "one real
+  implementation" rule — a new job type is cheap precisely because it
+  reuses the existing claim/retry/stale-lock machinery instead of
+  adding a second queue.
 - **No configurable checksum algorithm.** Hardcoded to one algorithm
   internally. Not user-facing, not a setting.
+
+## 5. Phase 6 additions
+
+No new tables. Reconciliation and recovery reuse the existing
+`network_media_objects`/`network_media_object_files`/`network_media_jobs`
+shape end to end — see `07-OPEN-QUESTIONS.md` #45–#48 for the full
+reasoning behind each piece below.
+
+- **`Storage\SpacesClient::get()`** — a new method alongside the
+  existing `put()`/`head()`/`delete()`, downloading one object to a
+  local path. The only new infrastructure Phase 6 needs; everything
+  else (which file goes where, what counts as verified, how a batch
+  shows progress) is existing `Persistence`/`Queue`/`Services` code.
+- **No new column for "audited at" or similar.** The audit is
+  on-demand and deliberately does not scope itself to attachments
+  touched since a last run (`07-OPEN-QUESTIONS.md` #47) — there is
+  nothing to compare against, so there is nothing to store.
+- **No per-file "restored from bucket" marker.** Pulling a file back
+  restores bytes that already match its existing, still-verified
+  `network_media_object_files` row — nothing about that row changes,
+  so there's nothing new to track. Contrast with regenerating a
+  derivative, which produces new bytes and goes through the ordinary
+  revision-bump path (`AttachmentEditedSubscriber`) instead of a
+  dedicated "regenerated" flag.

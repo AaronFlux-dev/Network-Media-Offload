@@ -109,7 +109,12 @@ this menu and related Media Library controls.
   each, a **Retry** link per file, and a **Retry all** button that
   opens the same shape of review table — every currently-failed file,
   pre-checked, with its failure reason shown instead of a size — before
-  re-queuing whatever's still checked through the real queue.
+  re-queuing whatever's still checked through the real queue. Also
+  includes (Phase 6) any attachment whose deletion failed to clean up
+  its bucket files, with a **Retry delete** action in place of
+  **Retry** for that row — the attachment itself is already gone, so
+  the row's label makes that explicit rather than implying it still
+  exists. See `plan/07-OPEN-QUESTIONS.md` #46.
 - **Local disk space** section: a plain-language note on how many
   already-offloaded files still have a local copy (retention was
   "keep," or a switch to "remove" only ever applies going forward —
@@ -119,6 +124,27 @@ this menu and related Media Library controls.
   local space it uses — before removing whatever's still checked. The
   bucket copy is never touched by this. See
   `plan/07-OPEN-QUESTIONS.md` #36.
+- **Reconciliation** section (Phase 6): three on-demand buttons, each
+  opening the same shape of review-table-then-progress-popup as every
+  other action on this screen —
+  - **Audit this site** — checks every offloaded attachment's main
+    file against local disk and the bucket, silently correcting
+    `has_local_copy` where nothing's actually wrong, surfacing a
+    **Push to bucket**-eligible row (reverted to "Not yet pushed")
+    when the bucket copy is gone but the local file isn't, and a
+    **Remove attachment** row (status "Missing") when neither exists
+    anywhere. No automatic repair action — every outcome that needs
+    one becomes a row with its own button, not something the audit
+    does on its own.
+  - **Pull media back to server** — downloads any file verified in the
+    bucket but missing locally, back to its original path. Never
+    touches the bucket copy.
+  - **Regenerate missing derivatives** — for attachments with a local
+    original, restores or recreates any derivative size currently
+    missing on disk (pulled from the bucket if a verified copy exists
+    there, regenerated via WordPress's own image-sizing otherwise).
+  See `plan/04-UPLOAD-AND-QUEUE-FLOW.md` §7 and
+  `plan/07-OPEN-QUESTIONS.md` #45–#48.
 - **Serving** section: a default-on **Rewrite embedded uploads links**
   checkbox. This controls only the broad public rendered-content scan
   for literal `/wp-content/uploads/` links described in
@@ -127,10 +153,11 @@ this menu and related Media Library controls.
   attachment URL filters and Elementor SVG metadata fix remain active
   serving behavior for offloaded media.
 
-All three share one implementation: a single review-table-then-
-progress-popup component (`assets/admin-bulk-action-popup.js`) and a
-single job-creation/polling engine (`BatchJobRunner`), reused by every
-bulk action in this plugin — see §4 below and
+All of the above (including Phase 6's reconciliation actions) share
+one implementation: a single review-table-then-progress-popup
+component (`assets/admin-bulk-action-popup.js`) and a single
+job-creation/polling engine (`BatchJobRunner`), reused by every bulk
+action in this plugin — see §4 below and
 `plan/10-BUCKET-SYNC-COMPARISON.md` §2 for why a review step before
 running was added, and `plan/07-OPEN-QUESTIONS.md` #33 for the decision
 to share one component instead of building it four times.
@@ -192,7 +219,7 @@ to WordPress's own filters (mime type, date):
   wording never drifts between the two views.
 
 Options: Not yet pushed / Queued / Pushing… / Offloaded / Offloaded,
-local copy intact / Failed — the same vocabulary
+local copy intact / Failed / Missing — the same vocabulary
 `OffloadStatusPresenter` already uses elsewhere, minus the
 per-attachment failure reason (a dropdown option can't show a
 different one per row). See `plan/07-OPEN-QUESTIONS.md` #35. The two

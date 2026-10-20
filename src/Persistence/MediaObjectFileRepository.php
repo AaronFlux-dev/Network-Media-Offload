@@ -54,6 +54,32 @@ final class MediaObjectFileRepository
     }
 
     /**
+     * Every verified file for one media object at one specific
+     * revision — the current file set a push would act on. Used by
+     * Phase 6's audit (to reset the whole current file set off
+     * `verified` when the bucket copy is gone, not just the main file's
+     * own row — `PushAttachmentService::push()` re-pushes the current
+     * file set together) and by "pull media back to server" /
+     * "regenerate missing derivatives" (to know every file that's
+     * supposed to exist and where it lives in the bucket). See
+     * plan/07-OPEN-QUESTIONS.md #47/#48.
+     *
+     * @return array<int, MediaObjectFile>
+     */
+    public function getVerifiedForRevision(int $mediaObjectId, int $revision): array
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_results($wpdb->prepare(
+            'SELECT * FROM ' . Tables::objectFiles() . " WHERE media_object_id = %d AND revision = %d AND status = 'verified'",
+            $mediaObjectId,
+            $revision
+        ), ARRAY_A);
+
+        return array_map(fn (array $row) => $this->fromRow($row), $rows);
+    }
+
+    /**
      * Used only when the owning media objects' site has just been
      * deleted (SiteDeletedSubscriber) — these rows are this plugin's
      * own bookkeeping, not remote bucket content.

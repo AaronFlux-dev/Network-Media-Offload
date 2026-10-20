@@ -232,10 +232,210 @@
         }
     }
 
+    function renderAuditProgress(progress) {
+        return window.NMOBulkPopup.defaultProgressText({
+            doneField: 'audited',
+            i18n: {
+                progress: i18n('auditProgress', '%1$d of %2$d checked (%3$d could not be checked)'),
+                done: i18n('done', 'Finished.'),
+            },
+        }, progress);
+    }
+
+    /**
+     * "Audit this site": review table lists every currently-offloaded
+     * attachment (cheap to list — the actual local/bucket check is the
+     * job's own work, not something candidates() does upfront). See
+     * plan/07-OPEN-QUESTIONS.md #47.
+     */
+    function initAudit() {
+        var startButton = document.getElementById('nmo-start-audit');
+
+        if (!startButton || !window.NMOBulkPopup) {
+            return;
+        }
+
+        function openReview() {
+            ajax('network_media_offload_audit_candidates').then(function (json) {
+                var candidates = (json && json.success) ? json.data.candidates : [];
+
+                window.NMOBulkPopup.open({
+                    title: i18n('auditTitle', 'Audit this site'),
+                    ajaxUrl: settings.ajaxUrl,
+                    nonce: settings.nonce,
+                    candidates: candidates,
+                    columns: [i18n('colFile', 'File'), i18n('colType', 'File type'), i18n('colReason', 'Current status')],
+                    reviewIntro: i18n('auditReviewIntro', ''),
+                    emptyMessage: i18n('nothingToDo', 'Nothing to do right now.'),
+                    startAction: 'network_media_offload_start_audit',
+                    tickAction: 'network_media_offload_tick_audit',
+                    stopAction: 'network_media_offload_stop_audit',
+                    idsFieldName: 'ids',
+                    i18n: settings.i18n,
+                    renderProgress: renderAuditProgress,
+                });
+            });
+        }
+
+        startButton.addEventListener('click', openReview);
+
+        if (pageData.auditInProgress && !pageData.auditInProgress.done) {
+            window.NMOBulkPopup.resume({
+                title: i18n('auditTitle', 'Audit this site'),
+                ajaxUrl: settings.ajaxUrl,
+                nonce: settings.nonce,
+                tickAction: 'network_media_offload_tick_audit',
+                stopAction: 'network_media_offload_stop_audit',
+                i18n: settings.i18n,
+                renderProgress: renderAuditProgress,
+            }, pageData.auditInProgress);
+        }
+    }
+
+    function renderPullProgress(progress) {
+        return window.NMOBulkPopup.defaultProgressText({
+            doneField: 'pulled',
+            i18n: {
+                progress: i18n('pullProgress', '%1$d of %2$d done (%3$d failed)'),
+                done: i18n('done', 'Finished.'),
+            },
+        }, progress);
+    }
+
+    /**
+     * "Pull media back to server": review table lists every offloaded
+     * attachment with at least one file verified in the bucket but
+     * missing locally — a real per-file disk scan, fetched on demand
+     * like "push existing media"/"free local disk space" already are.
+     */
+    function initPull() {
+        var startButton = document.getElementById('nmo-start-pull');
+
+        if (!startButton || !window.NMOBulkPopup) {
+            return;
+        }
+
+        function openReview() {
+            ajax('network_media_offload_pull_candidates').then(function (json) {
+                var candidates = (json && json.success) ? json.data.candidates : [];
+
+                window.NMOBulkPopup.open({
+                    title: i18n('pullTitle', 'Pull media back to server'),
+                    ajaxUrl: settings.ajaxUrl,
+                    nonce: settings.nonce,
+                    candidates: candidates,
+                    columns: [i18n('colFile', 'File'), i18n('colType', 'File type'), i18n('colMissing', 'Missing locally')],
+                    reviewIntro: i18n('pullReviewIntro', ''),
+                    emptyMessage: i18n('nothingToDo', 'Nothing to do right now.'),
+                    startAction: 'network_media_offload_start_pull',
+                    tickAction: 'network_media_offload_tick_pull',
+                    stopAction: 'network_media_offload_stop_pull',
+                    idsFieldName: 'ids',
+                    i18n: settings.i18n,
+                    renderProgress: renderPullProgress,
+                });
+            });
+        }
+
+        startButton.addEventListener('click', openReview);
+
+        if (pageData.pullInProgress && !pageData.pullInProgress.done) {
+            window.NMOBulkPopup.resume({
+                title: i18n('pullTitle', 'Pull media back to server'),
+                ajaxUrl: settings.ajaxUrl,
+                nonce: settings.nonce,
+                tickAction: 'network_media_offload_tick_pull',
+                stopAction: 'network_media_offload_stop_pull',
+                i18n: settings.i18n,
+                renderProgress: renderPullProgress,
+            }, pageData.pullInProgress);
+        }
+    }
+
+    function renderRegenerateProgress(progress) {
+        return window.NMOBulkPopup.defaultProgressText({
+            doneField: 'regenerated',
+            i18n: {
+                progress: i18n('regenerateProgress', '%1$d of %2$d done (%3$d failed)'),
+                done: i18n('done', 'Finished.'),
+            },
+        }, progress);
+    }
+
+    /**
+     * "Regenerate missing derivatives": review table lists every
+     * offloaded attachment with a local original but at least one
+     * currently-registered size missing from disk.
+     */
+    function initRegenerate() {
+        var startButton = document.getElementById('nmo-start-regenerate');
+
+        if (!startButton || !window.NMOBulkPopup) {
+            return;
+        }
+
+        function openReview() {
+            ajax('network_media_offload_regenerate_candidates').then(function (json) {
+                var candidates = (json && json.success) ? json.data.candidates : [];
+
+                window.NMOBulkPopup.open({
+                    title: i18n('regenerateTitle', 'Regenerate missing derivatives'),
+                    ajaxUrl: settings.ajaxUrl,
+                    nonce: settings.nonce,
+                    candidates: candidates,
+                    columns: [i18n('colFile', 'File'), i18n('colType', 'File type'), i18n('colSizesMissing', 'Sizes missing locally')],
+                    reviewIntro: i18n('regenerateReviewIntro', ''),
+                    emptyMessage: i18n('nothingToDo', 'Nothing to do right now.'),
+                    startAction: 'network_media_offload_start_regenerate',
+                    tickAction: 'network_media_offload_tick_regenerate',
+                    stopAction: 'network_media_offload_stop_regenerate',
+                    idsFieldName: 'ids',
+                    i18n: settings.i18n,
+                    renderProgress: renderRegenerateProgress,
+                });
+            });
+        }
+
+        startButton.addEventListener('click', openReview);
+
+        if (pageData.regenerateInProgress && !pageData.regenerateInProgress.done) {
+            window.NMOBulkPopup.resume({
+                title: i18n('regenerateTitle', 'Regenerate missing derivatives'),
+                ajaxUrl: settings.ajaxUrl,
+                nonce: settings.nonce,
+                tickAction: 'network_media_offload_tick_regenerate',
+                stopAction: 'network_media_offload_stop_regenerate',
+                i18n: settings.i18n,
+                renderProgress: renderRegenerateProgress,
+            }, pageData.regenerateInProgress);
+        }
+    }
+
+    /**
+     * "Remove attachment" (Missing section): a plain confirm() before
+     * following the link, the same proportion WordPress core itself
+     * uses for a single "Delete Permanently" row action — not the
+     * heavier review-table flow every batch action above uses, since
+     * this acts on one already-orphaned attachment at a time.
+     */
+    function initRemoveMissingConfirm() {
+        document.querySelectorAll('.nmo-remove-missing-link').forEach(function (link) {
+            link.addEventListener('click', function (event) {
+                if (!window.confirm(i18n('confirmRemoveMissing', 'Are you sure?'))) {
+                    event.preventDefault();
+                }
+            });
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         initRetentionConfirm();
         initExistingPush();
         initRetryAll();
         initLocalCleanup();
+        initAudit();
+        initPull();
+        initRegenerate();
+        initRemoveMissingConfirm();
     });
 })();

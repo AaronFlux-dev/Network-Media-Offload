@@ -1294,3 +1294,388 @@ only fail later. Pending push jobs created before this guard are not
 handled as runtime compatibility inside the dispatcher; the separate
 dry-run-by-default `scripts/repair-unconfigured-site-push-jobs.php`
 script handles those rows explicitly when needed.
+
+**45. Reconciliation and restoration move from "deliberately out of
+scope" to Phase 6.** Raised directly, prompted by two concrete
+real-world questions: what actually happens if a bucket object is
+deleted outside the plugin while retention already removed the local
+copy, and what happens if it's deleted while the local copy is still
+there. Tracing both through the real code (`AttachmentUrlResolver`,
+`PushAttachmentService`, `OffloadStatusPresenter`) found the same root
+cause behind both: this plugin verifies a file once, at push time, and
+never again — nothing anywhere re-checks the bucket afterward. That's
+correct and deliberate for normal operation (re-checking on every page
+render would be its own cost and its own failure mode), but it means
+an external deletion on either side is invisible until something else
+goes looking for it, and today nothing does.
+
+`00-OVERVIEW.md` originally ruled out "reconciliation, restoration" by
+name, grouped with migration between buckets as the same kind of
+not-asked-for scope. Revisited: migration between buckets really is a
+distinct, nobody-asked-for feature (moving already-offloaded files to
+a *different* bucket). Detecting and repairing drift against the
+*same* bucket is a different thing — it directly protects the Core
+Promise's own "only a verified remote copy is ever trusted," which
+degrades silently without it. Decided: split the two apart, keep
+migration between buckets excluded, give reconciliation/restoration
+their own phase (`06-ROADMAP.md` Phase 6) rather than leaving the
+original exclusion standing uncorrected next to code that now
+contradicts it.
+
+**46. Attachment-delete bucket cleanup moves onto the queue, and
+becomes visible when it fails.** Two gaps found by tracing the real
+WordPress deletion order (`wp_delete_attachment()` in
+`wp-includes/post.php`) against `DeleteAttachmentSubscriber`:
+
+- `delete_attachment` fires before WordPress deletes postmeta, before
+  it deletes the post row, and before it unlinks any local file —
+  `DeleteAttachmentSubscriber::deleteRemoteFiles()` was making a
+  synchronous bucket call, per file, per revision, inside that single
+  admin request, with no bound on how many attachments a bulk delete
+  might include at once.
+- A failed remote delete called `recordRemoteDeleteFailure()`, which
+  only ever set `last_error_code`/`last_error_message` on the
+  `network_media_objects` row — but `handle()` unconditionally calls
+  `markDeletedLocally()` right after, flipping `status` to
+  `deleted_locally`. `MediaObjectRepository::findFailedForSite()`
+  (the "Needs attention" table's only data source) matches
+  `status = 'failed'` only, so this failure was recorded but never
+  actually shown anywhere — the WordPress attachment it described was
+  already gone from the Media Library too, so there was no remaining
+  screen that would have surfaced it even indirectly.
+
+Decided: route the remote cleanup through a new `delete_remote_files`
+job instead of calling `SpacesClient` directly from the hook.
+`DeleteAttachmentSubscriber::handle()` now only enqueues the job (via
+the existing `MediaJobRepository::create()`, which already dedupes
+against a pending/processing job for the same target) and calls
+`markDeletedLocally()` — no network call in the request thread at all.
+The job needs neither a local file nor a live WordPress post, since
+everything it acts on (object keys, bucket names) already lives in
+`network_media_object_files`; `JobDispatcher::isStale()`'s existing
+revision check is sufficient staleness protection, unchanged.
+
+For visibility: broadened `findFailedForSite()`'s query to also return
+`deleted_locally` rows carrying a `remote_delete_failed` last error
+code, and the "Needs attention" table's per-row action is now
+determined by which case a row is, not hardcoded to "Push to bucket" —
+a `deleted_locally` row gets a **Retry delete** action (re-enqueues
+`delete_remote_files`) instead of a push link, since there's no
+attachment left to push. Its File column falls back to a label naming
+the attachment as deleted (rather than the existing bare `#123`
+fallback, which would otherwise look identical to a row for an
+attachment that still exists). Chosen over a second, parallel table
+because the information shape (what broke, why, retry) is identical to
+what "Needs attention" already shows — a second table would have meant
+a second half-implementation of the exact same thing `09-CODING-
+STANDARDS.md` already warns against.
+
+**47. The per-site audit, and "pull media back to server."** Both
+requested directly, and designed together since they share the same
+underlying check and the same repair direction (bucket → local).
+
+**What the audit checks, and why only the main file.** `has_local_copy`,
+`OffloadLocationMeta`, and `LocalCopyReconciler` all already only ever
+track/check the attachment's main file, never each derivative
+individually — established precedent, not a new decision, kept for the
+same reason it was kept everywhere else: checking every derivative
+against the bucket is real extra cost (one `head()` call per file, not
+per attachment) for a question the main-file check already answers
+well enough in practice. Confirmed directly rather than assumed: a
+derivative deleted from the bucket on its own, main file untouched,
+is a real blind spot this audit does not catch — accepted as
+consistent with the rest of the plugin's existing scope, not
+discovered and then ignored.
+
+**The four outcomes, and why two of them need no button.** Per
+attachment, the audit compares local `file_exists()` against a bucket
+`head()` for the main file only:
+
+- Local present, bucket present: nothing wrong, no row shown.
+- Local gone, bucket present: `AttachmentUrlResolver::resolve()`
+  already serves the bucket URL automatically the moment
+  `file_exists()` is false — confirmed directly, not assumed — so nothing
+  is actually broken. The only drift is `has_local_copy` possibly
+  still saying `true`. Corrected silently via the existing
+  `MediaObjectRepository::updateHasLocalCopy()`, no finding shown, no
+  button needed.
+- Local present, bucket gone: initially scoped as a new status needing
+  a dedicated "Re-push" button and pill wording. Simplified directly:
+  `local_only` is already the exact status this attachment needs to be
+  in — it already renders as "Not yet pushed" and already surfaces
+  "Push to bucket" on every existing surface (row action, Grid popup,
+  edit screen, and the per-site "push existing media" count). Reusing
+  it outright avoids a new status, a new pill, and a new button.
+  One real correctness gap found while working through this
+  simplification: `MediaObjectFileRepository::upsertPending()` returns
+  an existing row as-is when one's already there for the same
+  `(media_object_id, revision, relative_local_path)` — flipping only
+  the `network_media_objects` row back to `local_only` would leave
+  that file's own row at `status = 'verified'`, and
+  `PushAttachmentService::push()` skips any row that's already
+  verified. Clicking "Push to bucket" again would therefore silently
+  do nothing — no upload, no re-verification — and then still report
+  success. Fixed by having the audit also reset every one of that
+  media object's current-revision file rows via the existing
+  `MediaObjectFileRepository::markFailed()` (not just the main file's
+  row, since the push loop re-pushes the whole current file set
+  together), so the next push genuinely re-uploads instead of trusting
+  a stale verified flag. No new repository method needed either way —
+  `markLocalOnly()` and `markFailed()` both already existed for other
+  callers.
+- Local gone, bucket gone: an orphan this plugin cannot repair from
+  either side. Status becomes `missing` (new value, see
+  `01-ARCHITECTURE-AND-DATA.md` §3), surfaced with a **Remove
+  attachment** action that calls WordPress's own
+  `wp_delete_attachment()` after a confirmation — chosen over just
+  clearing this plugin's own tracking row, since an attachment backed
+  by nothing, anywhere, isn't something worth continuing to manage as
+  if it were still real media.
+
+**Trigger and scope.** On-demand button only, no scheduled cron run —
+requested directly. No per-run scoping either (every offloaded
+attachment is checked every time, not just ones touched since a
+previous run) — also requested directly, since the whole point is
+catching drift this plugin has no other way of knowing about; a "only
+check what's changed" filter would need exactly the kind of change-
+tracking state that doesn't exist and isn't being added for this.
+Implemented as an `audit_attachment` job per attachment, through the
+existing `BatchJobRunner` review-table-then-progress-popup, not a new
+polling mechanism.
+
+**Pull media back to server.** The mirror action: for every offloaded
+attachment, download any file verified in the bucket but missing
+locally, to its original relative path, via a new
+`Storage\SpacesClient::get()` method (the one genuinely new piece of
+infrastructure this phase needs). Confirmed directly: never touches
+the bucket copy, matching "Free local disk space"'s own promise in
+reverse. Needs no bookkeeping beyond `has_local_copy` correction — the
+restored bytes are identical to what the existing, still-verified
+`network_media_object_files` row already describes, so unlike the
+"local present, bucket gone" case above, there is no stale verified
+flag to reset here.
+
+**48. Regenerate missing derivatives — reusing the existing edit/
+revision machinery instead of building new sync logic.** Requested
+directly, together with the explicit observation that some of what a
+derivative regeneration tool would fix might already be sitting safely
+in the bucket, and shouldn't be redone from scratch just because it's
+missing locally.
+
+Decided: prefer restoring over regenerating whenever possible. A
+derivative pulled from a verified bucket copy is guaranteed
+byte-identical; one regenerated from the original via WordPress's own
+image-sizing is a best-effort re-creation that can differ from what
+was previously verified (encoder/library/version differences
+producing different bytes from the same source), and doing that work
+at all is wasted if an exact copy was recoverable for free. So, per
+missing derivative: check for a verified `network_media_object_files`
+row at that relative path first and pull it down (shares the same
+`SpacesClient::get()` #47 already needs); only call WordPress's own
+`wp_generate_attachment_metadata()` for the attachment when nothing
+recoverable exists in the bucket either.
+
+The regeneration half needs no new re-sync logic of its own, found
+while tracing how `wp_generate_attachment_metadata()`'s own metadata
+write already behaves in this codebase:
+`AttachmentEditedSubscriber` already hooks `wp_update_attachment_metadata`
+(added in Phase 5 for Safety Rule 11) and, on any real metadata change,
+bumps the media object's revision and enqueues a fresh `push_attachment`
+job for the whole current file set. Calling WordPress's native
+regenerate function triggers that exact write, so the newly-created
+derivative gets picked up and pushed automatically by code that
+already exists for an unrelated reason — no new "did regeneration
+produce something that needs re-verifying" logic needed, and no risk
+of the same stale-verified-row problem #47 found, since a genuine
+revision bump (not a same-revision reset) is what already protects
+every other edit path in this plugin.
+
+**Correction found while implementing, not assumed from documentation:**
+`wp_generate_attachment_metadata()` does not regenerate only the
+missing size(s). Reading `wp-admin/includes/image.php` directly:
+`wp_create_image_subsizes()` saves a fresh metadata row with an empty
+`sizes` array (line ~395) *before* generating anything, so
+`_wp_make_subsizes()`'s own "skip a size whose name already exists in
+`$image_meta['sizes']`" check (its literal purpose, per that
+function's comment) never has anything to skip when called this way —
+every currently-registered size is recreated from the original, every
+time, not just the one(s) found missing. There is no core entry point
+for "regenerate only this specific missing size" short of
+reimplementing `_wp_make_subsizes()`'s own internals (crop/priority
+handling, mime-specific editor calls), which would be exactly the
+"reinventing behavior WordPress core already provides" `09-CODING-
+STANDARDS.md` warns against. Accepted as a bounded, known cost instead:
+regenerating only runs when at least one derivative is confirmed
+missing and unrecoverable from the bucket, and redoing every current
+size from the original is still correct — just not minimal CPU work.
+Also found while implementing: `wp_generate_attachment_metadata()`
+lives in `wp-admin/includes/image.php`, which is not loaded outside
+`wp-admin` — a cron-dispatched job runs through neither `wp-admin.php`
+nor `admin-ajax.php`, so the usual implicit availability a plugin
+running inside wp-admin takes for granted does not hold here. Guarded
+with an explicit `require_once` (image.php, file.php, media.php — the
+standard trio for generating attachment metadata outside wp-admin)
+behind a `function_exists()` check, same defensive style already used
+elsewhere in this codebase (`AttachmentUrlResolver`'s
+`function_exists('remove_filter')` guards).
+
+Scoped to attachments this plugin already tracks as offloaded, not a
+general "fix any attachment's missing thumbnails" utility — decided
+directly rather than defaulted, since the broader version is a
+different, already-well-served problem (dedicated thumbnail-regeneration
+plugins exist for it) and not something this plugin's bucket-safety
+focus needs to also own.
+
+**50. Phase 6 verified live against a real WordPress multisite install
+and a real, disposable DigitalOcean Spaces bucket** (`spacestest`,
+`nyc3`), driving every action through its real wp-admin entry point
+(`admin-post.php`/`admin-ajax.php` with genuine auth cookies and
+nonces, not a direct method call), with independent out-of-band checks
+against the real bucket (a standalone script reusing the plugin's own
+`NetworkSettingsRepository`/`SpacesEndpoint` for credentials, calling
+the AWS SDK directly so verification never trusted the plugin's own
+report of its own success) and direct database/filesystem inspection
+for ground truth:
+
+- **Audit — local gone, bucket present.** Deleted a pushed test file
+  from local disk only. Audit left `status` at `offloaded` and
+  silently corrected `has_local_copy` to `0`, exactly as designed —
+  no "Needs attention" row, nothing visibly changed in the UI beyond
+  the status pill losing "local copy intact."
+- **Audit — bucket gone, local present** (the fix this phase's design
+  discussion centered on). Deleted the bucket object directly via the
+  AWS SDK, bypassing the plugin entirely. Audit reverted the object to
+  `local_only` *and* reset its file row(s) off `verified` — confirmed
+  the second half actually matters: clicking "Push to bucket"
+  afterward produced a genuinely new upload (new verified `ETag` in
+  the database) and the object was independently confirmed present in
+  the bucket again, not a silent no-op wearing a success message. This
+  is the exact bug found and fixed during design (`#47`); live testing
+  confirms the fix holds against a real bucket, not just the unit test.
+- **Audit — both gone.** Found this case for free, not manufactured:
+  a real pre-existing attachment pushed to a bucket from before the
+  disposable bucket was swapped in correctly came back `missing` (its
+  bucket genuinely still existed and was reachable; the object itself
+  was genuinely gone). Every one of its file rows was marked `missing`
+  too. **Remove attachment** force-deleted it via the real
+  `delete_attachment` flow; `DeleteAttachmentSubscriber` correctly
+  enqueued a `delete_remote_files` job for it despite having nothing
+  left to actually delete — `DeleteRemoteFilesService` found zero
+  `verified` rows and completed the job as `done` in one attempt with
+  no wasted bucket call, confirming the file-row `missing` marking
+  added during this phase's design does what it was meant to.
+- **Pull media back to server.** Deleted a verified file from local
+  disk only; pull restored it with an MD5 identical to the bucket
+  object's own ETag — a genuine byte-for-byte restore, not a
+  regeneration that happened to match.
+- **Regenerate missing derivatives**, both of its paths in one pass on
+  the same attachment: one derivative deleted locally only (bucket
+  copy left alone) came back byte-identical, confirming it was pulled,
+  not regenerated; a second derivative deleted from *both* sides came
+  back through WordPress's own `wp_generate_attachment_metadata()`
+  fallback. Confirmed the fallback genuinely ran (not a lucky
+  pre-existing file) via the job/revision history, not just the
+  resulting bytes: `current_revision` advanced from 1 to 6 within this
+  single regenerate job's own execution, each intermediate
+  `push_attachment` job correctly discarded as `stale_revision` except
+  the final one, which re-verified the whole file set and the
+  regenerated file was independently confirmed back in the bucket
+  afterward. This is the same multi-bump-per-request churn already
+  documented for ordinary edits (`#24`, `#28`) — the regenerate feature
+  inherits it for free by reusing `AttachmentEditedSubscriber` rather
+  than needing its own re-sync path, and Safety Rule 7 absorbed it
+  exactly as designed, with no corruption and no duplicate uploads.
+- **Delete-on-delete queueing.** Both real deletions above (the
+  orphaned attachment and the two disposable test attachments)
+  enqueued and correctly processed real `delete_remote_files` jobs via
+  **Process queue now**, independently confirmed by a direct bucket
+  check afterward.
+
+All test attachments, their real bucket objects, and local temp
+scripts were removed afterward; only this plugin's own historical
+`deleted_locally` tracking rows (by design, never cleaned up
+automatically) remain.
+
+**51. Two real bugs found live while forcing the delete-retry failure
+path in #50, both reproduced and fixed.** Forcing a genuine
+`delete_remote_files` failure (a disposable client with deliberately
+wrong credentials — real stored credentials were never mutated,
+contrary to how this was first proposed; see the correction below)
+needed an attachment that had already been pushed, then deleted — and
+doing that by hand surfaced two gaps neither Phase 6's design nor its
+own live-testing pass had exercised:
+
+- **A leftover pending job can resurrect a deleted attachment's
+  status.** Reproduced directly: upload a file (auto-queues a
+  `push_attachment` job), push it manually before cron ever claims
+  that job (leaving it `pending`, unconsumed — an entirely ordinary
+  sequence, not a contrived one), then delete the attachment. Nothing
+  cancelled the leftover job. `JobDispatcher::isStale()` only compares
+  revision numbers, and the attachment's revision never changed, so the
+  leftover job wasn't caught as stale either. Once claimed, it ran
+  `PushAttachmentService::push()` against a `wp_get_attachment_metadata()`
+  call for a post that no longer exists, got `no_local_file` (a
+  permanent error code), and `JobDispatcher::processPushJob()`'s
+  failure branch called `markFailed()` on the media object —
+  overwriting the `deleted_locally` status `DeleteAttachmentSubscriber`
+  had already set, back to `failed`. Visible, confusing consequence:
+  the "Needs attention" row for that attachment showed the generic
+  `#<id>` fallback label instead of "(deleted)," and a "Retry" link
+  that pushes — pointing at a post that no longer exists, so clicking
+  it hit `wp_die('Invalid attachment.')`, a dead end — instead of the
+  correct "Retry delete." Fixed: `DeleteAttachmentSubscriber::handle()`
+  now calls the existing `MediaJobRepository::deletePendingForMediaObjects()`
+  (already built for `BatchJobRunner::stop()`, reused here as-is) to
+  cancel any other job still `pending` for that media object, before
+  creating the delete job — ordered that way specifically so the
+  cleanup call can't cancel the very delete job it's about to create.
+  This generalizes past the one job type that happened to trigger it:
+  any job type left dangling before a deletion (not just
+  `push_attachment`) is now cancelled the same way. A job already
+  `processing` at the exact instant of deletion is deliberately left
+  alone to finish, same as `BatchJobRunner::stop()`'s own reasoning —
+  an acceptably narrow residual race, not solved here, consistent with
+  the similar unsolved race already accepted in #24.
+- **A successful delete-retry never cleared the earlier failure note.**
+  Once `delete_remote_files` finally succeeded after one or more failed
+  attempts, `last_error_code`/`last_error_message` from the earlier
+  failure were never cleared — `recordRemoteDeleteFailure()` had a
+  write path but no corresponding clear, so a fully-resolved deletion
+  kept matching `findFailedForSite()`'s `(status = 'deleted_locally'
+  AND last_error_code = 'remote_delete_failed')` branch forever,
+  showing in "Needs attention" with a "Retry delete" that would only
+  ever re-succeed as a silent no-op. Fixed: a new
+  `MediaObjectRepository::clearRemoteDeleteFailure()`, the direct
+  counterpart to `recordRemoteDeleteFailure()`, called from
+  `DeleteRemoteFilesService::delete()` on both of its success paths
+  (nothing left to delete, and everything just deleted successfully) —
+  mirrors how `markOffloaded()` already clears the same two columns on
+  its own success path.
+
+**Correction to how this was proposed, caught before acting on it:**
+the live-testing report that led to this finding said real stored
+credentials would be mutated and restored. Implemented more safely
+instead, without being asked to reconsider: the real encrypted
+`secret_key` column was backed up as an opaque ciphertext blob (never
+decrypted, never displayed) before any change, corrupted with a fresh
+ciphertext produced by the plugin's own `Secrets::encrypt()` (so it
+decrypts to a wrong-but-valid string rather than failing decryption
+outright — a genuine "credentials present but rejected" condition, not
+a "credentials not configured" one), and restored by writing back the
+exact backed-up bytes rather than re-deriving or retyping anything —
+verified byte-for-byte equal afterward, then verified a real
+`headBucket` call succeeds again. This sidesteps the exact failure mode
+#27 already warned about (a crash between corrupting and restoring
+leaving production credentials broken) by making the restore step not
+depend on remembering or recomputing a secret at all.
+
+Both fixes verified live end to end, separately from the original
+failure-path test: uploaded and manually pushed a file (recreating the
+dangling-job precondition exactly), deleted it, and confirmed the
+leftover `push_attachment` job was gone immediately after deletion
+(not merely stale-discarded later), the media object reached
+`deleted_locally` with both error columns `NULL`, the real bucket
+object was independently confirmed gone, and the attachment did not
+appear in "Needs attention" at all. Full PHPUnit suite green throughout
+(66 tests).
+

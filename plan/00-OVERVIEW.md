@@ -24,8 +24,19 @@ ideas, just because they're not what you asked for):
 - WP-CLI.
 - REST API.
 - A generalized "Operation" system for arbitrary bulk actions.
-- Migration between buckets, reconciliation, restoration.
+- Migration between buckets.
 - Private/signed media delivery.
+
+Reconciliation and restoration were originally on this list too. Real
+usage surfaced concrete, recurring cases this plan had no answer for —
+a bucket file deleted outside the plugin, a local file deleted outside
+the plugin, an attachment with files missing on both sides, a
+derivative lost without the original — so these moved from "left out"
+to Phase 6 of `06-ROADMAP.md`. Migration between buckets stays out:
+nothing about the reconciliation/restoration work needs it, and moving
+already-offloaded files to a *different* bucket remains a distinct,
+unbuilt, explicitly-confirmed action if it's ever wanted. See
+`07-OPEN-QUESTIONS.md` #45.
 
 ## Core promise
 

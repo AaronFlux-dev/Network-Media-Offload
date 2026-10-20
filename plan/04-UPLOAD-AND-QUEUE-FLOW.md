@@ -177,15 +177,110 @@ orphaned files later, so know that turning this off means orphaned
 files can accumulate in the bucket over time with no built-in way to
 clear them in v1.
 
-**Setting on:** deleting a WordPress attachment also deletes its
-verified files from the bucket, as part of the same delete action —
-same request, no separate queued job. If the remote delete fails
-(network error, permissions), the WordPress attachment deletion still
-completes (WordPress's own delete isn't blocked on the bucket call),
-but the failure is recorded and surfaced in the "Needs attention" list
-so it isn't silently lost.
+**Setting on:** deleting a WordPress attachment enqueues a
+`delete_remote_files` job for every verified file across every
+revision, then lets WordPress's own deletion continue immediately —
+not a synchronous bucket call inside the `delete_attachment` hook.
+Revised from the original "same request, no separate queued job"
+design (Phase 2) once Phase 6 needed this to actually retry: the
+original synchronous call had no way to retry a failed delete beyond
+whatever `recordRemoteDeleteFailure()` could record on a
+`network_media_objects` row that, after deletion, no screen ever read
+again. Routing it through the real queue instead gives it the same
+attempt-limited retry (`RetryPolicy`, `JobDispatcher`) every other job
+type already has, for free. The job needs no local file and no
+WordPress post to still exist — it only acts on object keys already
+stored in `network_media_object_files` — so it runs correctly whether
+it's claimed a second later or after the post (and its postmeta) are
+long gone. If every attempt fails, the failure is recorded on the
+`network_media_objects` row (now `deleted_locally`) and surfaced in the
+per-site "Needs attention" section (`05-ADMIN-UI.md` §3) with its own
+**Retry delete** action, alongside ordinary failed pushes — see
+`07-OPEN-QUESTIONS.md` #46.
 
 Turning this setting on shows a one-time confirmation explaining
 exactly what it means: "From now on, deleting a media file in
 WordPress will also permanently delete it from the bucket on every
 site in this network. This cannot be undone once a file is deleted."
+
+## 7. Reconciliation and recovery (Phase 6)
+
+Three per-site, on-demand actions, none of them automatic — each is a
+button the site admin presses, per `02-SAFETY.md` rule 8 (no silent
+destructive action) and rule 10 (when uncertain, do nothing
+destructive on your own). See `07-OPEN-QUESTIONS.md` #45–#48 for the
+full reasoning.
+
+### Audit this site
+
+Checks every currently-`offloaded` attachment's **main file only**
+(not derivatives — see #47) against both local disk and the bucket:
+
+```text
+For each offloaded attachment on this site:
+  Local file exists?  Bucket object exists?
+        yes                   yes             → nothing to do
+        no                    yes             → silently correct has_local_copy to false
+                                                 (AttachmentUrlResolver already serves the
+                                                 bucket copy automatically — nothing was broken)
+        yes                   no              → reset to local_only, reset this object's
+                                                 file rows off 'verified' → "Push to bucket"
+                                                 reappears everywhere it normally does
+        no                    no              → status becomes 'missing'; surfaced with a
+                                                 "Remove attachment" action (the one case this
+                                                 plugin cannot repair, since there's no copy
+                                                 anywhere to recover from)
+```
+
+Runs as an `audit_attachment` job per attachment, through the same
+queue/`BatchJobRunner` review-table-then-progress-popup every other
+bulk action here uses. No scheduled cron run — on demand only, and
+every run checks every offloaded attachment, not just ones touched
+since a previous run (there is no previous-run state to compare
+against).
+
+### Pull media back to server
+
+The reverse of "push existing media": for every offloaded attachment
+on the site, downloads any file (original or derivative) that's
+verified in the bucket but missing locally, writing it back to its
+original relative path. The bucket copy is never touched — this is
+restore-only, matching "Free local disk space"'s own bucket-safety
+promise in reverse. Since a pulled file's bytes are identical to what
+local disk already dropped, its existing `network_media_object_files`
+row needs no change; `has_local_copy` is corrected to reflect the
+restored original.
+
+### Regenerate missing derivatives
+
+For an attachment whose original is present locally, checks for
+derivative sizes WordPress currently expects but that aren't on disk.
+For each one missing:
+
+1. If a verified bucket copy exists at that relative path, pull it
+   down (exact bytes, no processing) — same download path "Pull media
+   back to server" uses.
+2. Otherwise, call WordPress's own `wp_generate_attachment_metadata()`
+   for the attachment. This does **not** regenerate only the missing
+   size(s) — `wp_create_image_subsizes()` always starts from a fresh,
+   empty `sizes` array before generating (confirmed by reading
+   `wp-admin/includes/image.php` directly, not assumed), so calling it
+   recreates every currently-registered size from the original,
+   including ones that were already fine. There is no core entry point
+   for "regenerate only this one missing size" short of reimplementing
+   `_wp_make_subsizes()`'s internals — not something this plugin takes
+   on. Accepted as a real but bounded cost: only triggered when at
+   least one derivative is confirmed missing and unrecoverable from the
+   bucket, and the result (every current size, freshly generated) is
+   still correct, just not minimal. That call's own
+   `wp_update_attachment_metadata` write is already hooked by
+   `AttachmentEditedSubscriber` (Phase 3/5), which bumps the revision
+   and enqueues a fresh `push_attachment` job for the whole attachment
+   automatically — regenerating does not need its own re-sync logic.
+
+Step 1 is preferred over step 2 whenever possible: a verified bucket
+copy is a guaranteed byte-identical restore, where regenerating is a
+best-effort re-creation that can differ from what was previously
+verified. Scoped to attachments this plugin tracks as offloaded, not a
+general "fix any attachment's missing thumbnails" tool — see
+`07-OPEN-QUESTIONS.md` #48.

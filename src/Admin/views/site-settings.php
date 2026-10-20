@@ -4,13 +4,17 @@
  *
  * @var \NetworkMediaOffload\Persistence\NetworkSettings $networkSettings
  * @var \NetworkMediaOffload\Persistence\SiteSettings $siteSettings
- * @var array{local_only: int, queued: int, pushing: int, offloaded: int, failed: int} $statusCounts
+ * @var array{local_only: int, queued: int, pushing: int, offloaded: int, failed: int, missing: int} $statusCounts
  * @var array<int, \NetworkMediaOffload\Persistence\MediaObject> $failed
+ * @var array<int, \NetworkMediaOffload\Persistence\MediaObject> $missing
  * @var array<int, array{id: int, label: string, detail: string}> $retryCandidates
  * @var array{count: int, totalBytes: int} $preview
  * @var array{total: int, offloaded: int, failed: int, remaining: int, done: bool}|null $existingPushInProgress
  * @var array{total: int, offloaded: int, failed: int, remaining: int, done: bool}|null $retryInProgress
  * @var array{total: int, removed: int, failed: int, remaining: int, done: bool}|null $cleanupInProgress
+ * @var array{total: int, audited: int, failed: int, remaining: int, done: bool}|null $auditInProgress
+ * @var array{total: int, pulled: int, failed: int, remaining: int, done: bool}|null $pullInProgress
+ * @var array{total: int, regenerated: int, failed: int, remaining: int, done: bool}|null $regenerateInProgress
  * @var int $cleanupCandidateCount
  * @var string $pageSlug
  * @var string $saveNonceAction
@@ -18,6 +22,7 @@
  */
 
 use NetworkMediaOffload\Admin\PushAttachmentController;
+use NetworkMediaOffload\Admin\SiteSettingsController;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -121,6 +126,7 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
         <li><?php esc_html_e('Pushing', 'network-media-offload'); ?>: <strong><?php echo esc_html((string) $statusCounts['pushing']); ?></strong></li>
         <li><?php esc_html_e('Offloaded', 'network-media-offload'); ?>: <strong><?php echo esc_html((string) $statusCounts['offloaded']); ?></strong></li>
         <li><?php esc_html_e('Failed', 'network-media-offload'); ?>: <strong><?php echo esc_html((string) $statusCounts['failed']); ?></strong></li>
+        <li><?php esc_html_e('Missing', 'network-media-offload'); ?>: <strong><?php echo esc_html((string) $statusCounts['missing']); ?></strong></li>
     </ul>
 
     <h2><?php esc_html_e('Push existing media', 'network-media-offload'); ?></h2>
@@ -166,6 +172,50 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
         <?php esc_html_e('Free local disk space', 'network-media-offload'); ?>
     </button>
 
+    <h2><?php esc_html_e('Reconciliation', 'network-media-offload'); ?></h2>
+    <p class="description">
+        <?php esc_html_e('These check (or repair) drift that can happen outside this plugin entirely — a file deleted directly from the bucket, or from this server, by something other than this plugin. Nothing is changed automatically beyond correcting an out-of-date status; anything that needs a real action gets its own button afterward.', 'network-media-offload'); ?>
+    </p>
+    <p>
+        <button type="button" class="button" id="nmo-start-audit">
+            <?php esc_html_e('Audit this site', 'network-media-offload'); ?>
+        </button>
+        <button type="button" class="button" id="nmo-start-pull">
+            <?php esc_html_e('Pull media back to server', 'network-media-offload'); ?>
+        </button>
+        <button type="button" class="button" id="nmo-start-regenerate">
+            <?php esc_html_e('Regenerate missing derivatives', 'network-media-offload'); ?>
+        </button>
+    </p>
+
+    <?php if ($missing !== []) : ?>
+        <h2><?php esc_html_e('Missing', 'network-media-offload'); ?></h2>
+        <p class="description">
+            <?php esc_html_e('These attachments have no file on this server and no file in the bucket — found by "Audit this site." There is nothing left anywhere for this plugin to recover.', 'network-media-offload'); ?>
+        </p>
+        <table class="widefat">
+            <thead>
+                <tr>
+                    <th><?php esc_html_e('File', 'network-media-offload'); ?></th>
+                    <th><?php esc_html_e('Remove', 'network-media-offload'); ?></th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($missing as $mediaObject) : ?>
+                    <tr>
+                        <td><?php echo esc_html(get_the_title($mediaObject->attachmentId) ?: ('#' . $mediaObject->attachmentId)); ?></td>
+                        <td>
+                            <a class="button button-small nmo-remove-missing-link"
+                                href="<?php echo esc_url(SiteSettingsController::buildRemoveMissingUrl($mediaObject->attachmentId)); ?>">
+                                <?php esc_html_e('Remove attachment', 'network-media-offload'); ?>
+                            </a>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    <?php endif; ?>
+
     <?php if ($failed !== []) : ?>
         <h2><?php esc_html_e('Needs attention', 'network-media-offload'); ?></h2>
         <table class="widefat">
@@ -178,13 +228,32 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
             </thead>
             <tbody>
                 <?php foreach ($failed as $mediaObject) : ?>
+                    <?php $isDeleted = $mediaObject->status === 'deleted_locally'; ?>
                     <tr>
-                        <td><?php echo esc_html(get_the_title($mediaObject->attachmentId) ?: ('#' . $mediaObject->attachmentId)); ?></td>
+                        <td>
+                            <?php if ($isDeleted) : ?>
+                                <?php
+                                    printf(
+                                        /* translators: %d: attachment ID */
+                                        esc_html__('#%d (deleted)', 'network-media-offload'),
+                                        $mediaObject->attachmentId
+                                    );
+                                ?>
+                            <?php else : ?>
+                                <?php echo esc_html(get_the_title($mediaObject->attachmentId) ?: ('#' . $mediaObject->attachmentId)); ?>
+                            <?php endif; ?>
+                        </td>
                         <td><?php echo esc_html((string) $mediaObject->lastErrorMessage); ?></td>
                         <td>
-                            <a class="button button-small" href="<?php echo esc_url(PushAttachmentController::buildPushUrl($mediaObject->attachmentId)); ?>">
-                                <?php esc_html_e('Retry', 'network-media-offload'); ?>
-                            </a>
+                            <?php if ($isDeleted) : ?>
+                                <a class="button button-small" href="<?php echo esc_url(SiteSettingsController::buildRetryDeleteUrl($mediaObject->id)); ?>">
+                                    <?php esc_html_e('Retry delete', 'network-media-offload'); ?>
+                                </a>
+                            <?php else : ?>
+                                <a class="button button-small" href="<?php echo esc_url(PushAttachmentController::buildPushUrl($mediaObject->attachmentId)); ?>">
+                                    <?php esc_html_e('Retry', 'network-media-offload'); ?>
+                                </a>
+                            <?php endif; ?>
                         </td>
                     </tr>
                 <?php endforeach; ?>
@@ -201,5 +270,8 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
         'retryInProgress' => $retryInProgress,
         'retryCandidates' => $retryCandidates,
         'cleanupInProgress' => $cleanupInProgress,
+        'auditInProgress' => $auditInProgress,
+        'pullInProgress' => $pullInProgress,
+        'regenerateInProgress' => $regenerateInProgress,
     ]); ?>;
 </script>

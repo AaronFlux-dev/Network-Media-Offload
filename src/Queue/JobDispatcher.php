@@ -8,8 +8,12 @@ use NetworkMediaOffload\Persistence\MediaJob;
 use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\MediaObject;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Services\AttachmentAuditor;
+use NetworkMediaOffload\Services\DeleteRemoteFilesService;
 use NetworkMediaOffload\Services\LocalCopyRemover;
+use NetworkMediaOffload\Services\PullAttachmentService;
 use NetworkMediaOffload\Services\PushAttachmentService;
+use NetworkMediaOffload\Services\RegenerateDerivativesService;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -23,7 +27,9 @@ if (! defined('ABSPATH')) {
  * row action and Bulk Actions entry already call (no second copy of
  * "how to push a file," per plan/01-ARCHITECTURE-AND-DATA.md §2); a
  * `remove_local_copy` job calls `LocalCopyRemover::remove()` the same
- * way — see plan/07-OPEN-QUESTIONS.md #36.
+ * way — see plan/07-OPEN-QUESTIONS.md #36; a `delete_remote_files` job
+ * calls `DeleteRemoteFilesService::delete()` — see
+ * plan/07-OPEN-QUESTIONS.md #46.
  */
 final class JobDispatcher
 {
@@ -31,7 +37,11 @@ final class JobDispatcher
         private readonly MediaJobRepository $jobs = new MediaJobRepository(),
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
         private readonly PushAttachmentService $pushAttachmentService = new PushAttachmentService(),
-        private readonly LocalCopyRemover $localCopyRemover = new LocalCopyRemover()
+        private readonly LocalCopyRemover $localCopyRemover = new LocalCopyRemover(),
+        private readonly DeleteRemoteFilesService $deleteRemoteFilesService = new DeleteRemoteFilesService(),
+        private readonly AttachmentAuditor $attachmentAuditor = new AttachmentAuditor(),
+        private readonly PullAttachmentService $pullAttachmentService = new PullAttachmentService(),
+        private readonly RegenerateDerivativesService $regenerateDerivativesService = new RegenerateDerivativesService()
     ) {
     }
 
@@ -73,7 +83,110 @@ final class JobDispatcher
             return;
         }
 
+        if ($job->jobType === 'delete_remote_files') {
+            $this->processDeleteRemoteFilesJob($job, $maxAttempts);
+
+            return;
+        }
+
+        if ($job->jobType === 'audit_attachment') {
+            $this->processAuditJob($job, $mediaObject, $maxAttempts);
+
+            return;
+        }
+
+        if ($job->jobType === 'pull_attachment') {
+            $this->processPullJob($job, $mediaObject, $maxAttempts);
+
+            return;
+        }
+
+        if ($job->jobType === 'regenerate_derivatives') {
+            $this->processRegenerateDerivativesJob($job, $mediaObject, $maxAttempts);
+
+            return;
+        }
+
         $this->processPushJob($job, $mediaObject, $maxAttempts);
+    }
+
+    private function processAuditJob(MediaJob $job, MediaObject $mediaObject, int $maxAttempts): void
+    {
+        if ($this->attachmentAuditor->audit($job->blogId, $mediaObject->attachmentId)) {
+            $this->jobs->markDone($job->id, $job->lockToken);
+
+            return;
+        }
+
+        $this->jobs->markFailed(
+            $job->id,
+            $job->lockToken,
+            $job->attempts,
+            $maxAttempts,
+            'connection_failed',
+            __('Could not check the bucket for this attachment.', 'network-media-offload')
+        );
+    }
+
+    private function processPullJob(MediaJob $job, MediaObject $mediaObject, int $maxAttempts): void
+    {
+        if ($this->pullAttachmentService->pull($job->blogId, $mediaObject->attachmentId)) {
+            $this->jobs->markDone($job->id, $job->lockToken);
+
+            return;
+        }
+
+        $this->jobs->markFailed(
+            $job->id,
+            $job->lockToken,
+            $job->attempts,
+            $maxAttempts,
+            'pull_failed',
+            __('One or more files for this attachment could not be restored from the bucket.', 'network-media-offload')
+        );
+    }
+
+    private function processRegenerateDerivativesJob(MediaJob $job, MediaObject $mediaObject, int $maxAttempts): void
+    {
+        if ($this->regenerateDerivativesService->regenerate($job->blogId, $mediaObject->attachmentId)) {
+            $this->jobs->markDone($job->id, $job->lockToken);
+
+            return;
+        }
+
+        $this->jobs->markFailed(
+            $job->id,
+            $job->lockToken,
+            $job->attempts,
+            $maxAttempts,
+            'regenerate_failed',
+            __('One or more missing derivatives for this attachment could not be restored or regenerated.', 'network-media-offload')
+        );
+    }
+
+    /**
+     * Unlike every other job type, this one doesn't care whether the
+     * media object is still `isOffloaded()` — the attachment is already
+     * gone (`DeleteAttachmentSubscriber` only ever creates this job
+     * after marking the object `deleted_locally`), so there's no status
+     * to protect from being overwritten, only bucket files to clean up.
+     */
+    private function processDeleteRemoteFilesJob(MediaJob $job, int $maxAttempts): void
+    {
+        if ($this->deleteRemoteFilesService->delete($job->mediaObjectId)) {
+            $this->jobs->markDone($job->id, $job->lockToken);
+
+            return;
+        }
+
+        $this->jobs->markFailed(
+            $job->id,
+            $job->lockToken,
+            $job->attempts,
+            $maxAttempts,
+            'remote_delete_failed',
+            __('One or more files for this attachment could not be removed from the bucket.', 'network-media-offload')
+        );
     }
 
     private function processRemoveLocalCopyJob(MediaJob $job, MediaObject $mediaObject, int $maxAttempts): void

@@ -88,6 +88,19 @@ final class OffloadStatusPresenterTest extends TestCase
         ], OffloadStatusPresenter::data($mediaObject));
     }
 
+    public function test_missing_status_names_both_the_local_and_bucket_copy_as_gone(): void
+    {
+        // Phase 6's audit sets this when neither side has the file —
+        // see plan/07-OPEN-QUESTIONS.md #47.
+        $mediaObject = $this->mediaObject('missing');
+
+        $this->assertSame(
+            'Missing (not found locally or in the bucket)',
+            OffloadStatusPresenter::label($mediaObject)
+        );
+        $this->assertSame('missing', OffloadStatusPresenter::statusSlug($mediaObject));
+    }
+
     private function mediaObject(
         string $status,
         ?string $lastErrorMessage = null,

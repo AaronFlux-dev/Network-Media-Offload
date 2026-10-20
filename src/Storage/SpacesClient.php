@@ -166,6 +166,26 @@ final class SpacesClient
     }
 
     /**
+     * Downloads one object straight to a local path — the one new piece
+     * of infrastructure Phase 6's reconciliation/restoration work needs
+     * (pulling a file back, and regenerate-missing-derivatives' preferred
+     * repair path), per plan/07-OPEN-QUESTIONS.md #47/#48. `SaveAs`
+     * writes directly to disk rather than loading the whole object into
+     * memory first — the same reason uploads use `SourceFile` instead of
+     * reading the local file into memory in `put()`. Same `void`-or-throw
+     * shape as `delete()`: every call site wraps this in its own
+     * `try`/`catch` and there's no partial-success outcome worth a `bool`.
+     */
+    public function get(string $objectKey, string $destinationPath): void
+    {
+        $this->client->getObject([
+            'Bucket' => $this->bucket,
+            'Key' => $objectKey,
+            'SaveAs' => $destinationPath,
+        ]);
+    }
+
+    /**
      * Maps an AWS exception to a plain-language message, per
      * plan/05-ADMIN-UI.md §1 (no jargon) and plan/02-SAFETY.md rule 9
      * (never let a secret reach an error message). The SDK never puts

@@ -36,6 +36,10 @@ final class OffloadStatusPresenter
                     ? $mediaObject->lastErrorMessage
                     : __('unknown error', 'network-media-offload')
             ),
+            // Phase 6's audit found this attachment's file in neither
+            // the local uploads directory nor the bucket — see
+            // plan/07-OPEN-QUESTIONS.md #47.
+            'missing' => __('Missing (not found locally or in the bucket)', 'network-media-offload'),
             default => __('Not yet pushed', 'network-media-offload'),
         };
     }
@@ -81,6 +85,7 @@ final class OffloadStatusPresenter
             'queued' => 'queued',
             'pushing' => 'pushing',
             'failed' => 'failed',
+            'missing' => 'missing',
             default => 'not-pushed',
         };
     }
