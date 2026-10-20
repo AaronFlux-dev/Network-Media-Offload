@@ -1799,3 +1799,54 @@ exact uploaded byte count. A third request for a path this plugin
 never tracked was confirmed to still fall through to WordPress's
 normal themed 404, unmodified. 6 new PHPUnit tests added (72 total,
 all green).
+
+**Follow-up, found deploying this to a real Apache Multisite install:**
+the fix above didn't fire at all in production — a direct request for a
+missing uploads file returned Apache's own bare default 404, not
+WordPress's, meaning `redirectMissingUploadToBucket()` never ran. Root
+cause confirmed by reading the live `.htaccess` directly (not guessed):
+WordPress core's own standard Multisite rewrite block contains
+
+```
+RewriteRule ^(wp-(content|admin|includes).*) $1 [L]
+```
+
+with no file-existence check of its own, and no `.htaccess` edit this
+plugin makes on its own — it ships no `.htaccess` changes at all. Any
+request under `wp-content/`, `wp-admin/`, or `wp-includes/` that
+doesn't physically exist on disk matches this rule, which stops
+rewrite processing (`[L]`) before ever reaching the block's own final
+`RewriteRule . index.php [L]` catch-all. Confirmed this predates the
+plugin entirely and isn't specific to offloaded files: a currently-
+rendered, never-offloaded icon referenced in the live site's own
+Elementor CSS (`-webkit-mask: url(...)`) hit the identical wall.
+
+Fix is a one-line `.htaccess` addition, scoped to `wp-content/uploads/`
+only, inserted immediately before the rule above (inside the site's
+existing `MULTISITE_HTACCESS_START`/`END` block):
+
+```
+RewriteRule ^wp-content/uploads/ index.php [L]
+```
+
+Deliberately not a blanket fix (adding the existence check to the
+`wp-(content|admin|includes)` rule itself instead): that would route
+every nonexistent path under `wp-content/plugins`, `wp-content/themes`,
+`wp-admin`, and `wp-includes` through a full WordPress bootstrap
+instead of an instant Apache 404 — exactly the paths vulnerability
+scanners probe constantly. Scoping the new rule to uploads only gets
+the redirect working with zero change to that attack surface anywhere
+else. Full writeup and a ready-to-adapt reference block live in
+`.htaccess-example` in the plugin root.
+
+Also found during this rollout: Cloudways-style stacks front the
+origin with Varnish. Once a URL has been requested and cached as a
+404, it keeps serving that cached 404 after the `.htaccess` fix lands,
+until the cache entry expires or is purged — confirmed live (a cache-
+busted request to the same URL immediately returned the correct `302`
+while the unmodified URL kept serving the stale cached `404`). Not
+something this plugin can fix or detect; worth knowing when verifying
+a fix like this against a cached production site; a cache purge
+(hosting panel or `PURGE` request, where allowed) is required to see
+the corrected behavior on a URL that was already hit and cached as
+missing.

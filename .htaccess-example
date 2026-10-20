@@ -1,0 +1,95 @@
+# Network Media Offload — Apache Multisite .htaccess fix
+#
+# Only relevant to WordPress Multisite installs running on Apache with
+# the standard core-generated Multisite rewrite block (the one bounded
+# by "# MULTISITE_HTACCESS_START" / "# MULTISITE_HTACCESS_END" below —
+# check the site's real .htaccess for that exact block before doing
+# anything else; this file is reference only and is never loaded by
+# the plugin itself). Full story in plan/07-OPEN-QUESTIONS.md #52.
+#
+# THE PROBLEM
+# -----------
+# This plugin's AttachmentUrlResolver::redirectMissingUploadToBucket()
+# hooks `template_redirect` + `is_404()` to redirect a direct request
+# for an offloaded file's raw /wp-content/uploads/... URL to its
+# verified bucket copy — but that code only runs once WordPress's PHP
+# has actually started. On Apache, WordPress core's own standard
+# Multisite .htaccess block contains this rule, with no file-existence
+# check of its own:
+#
+#     RewriteRule ^(wp-(content|admin|includes).*) $1 [L]
+#
+# so a request for anything under wp-content/, wp-admin/, or
+# wp-includes/ that doesn't physically exist on disk never reaches
+# WordPress at all — Apache serves its own bare default 404 directly,
+# before PHP (and therefore this plugin's redirect) ever runs. This is
+# not specific to files this plugin removed — confirmed live, it's
+# true for ANY missing file under those three paths, and predates this
+# plugin entirely on affected installs.
+#
+# THE FIX
+# -------
+# Add one new rule, scoped to wp-content/uploads/ only, immediately
+# BEFORE the site's existing wp-(content|admin|includes) rule, inside
+# its existing MULTISITE_HTACCESS block — so it only ever fires once
+# that block's own earlier -f/-d check has already confirmed the file
+# genuinely isn't there:
+#
+#     RewriteCond %{REQUEST_FILENAME} -f [OR]
+#     RewriteCond %{REQUEST_FILENAME} -d
+#     RewriteRule ^ - [L]
+#
+#     RewriteRule ^wp-content/uploads/ index.php [L]
+#
+#     RewriteRule ^(wp-(content|admin|includes).*) $1 [L]
+#     RewriteRule ^(.*\.php)$ $1 [L]
+#     RewriteRule . index.php [L]
+#
+# Deliberately NOT a blanket fix (e.g. adding the -f/-d check to the
+# wp-(content|admin|includes) rule itself instead). That broader change
+# would also route every nonexistent path under wp-content/plugins,
+# wp-content/themes, wp-admin, and wp-includes through a full WordPress
+# bootstrap instead of an instant Apache 404 — exactly the paths
+# vulnerability scanners probe constantly (readme.txt, debug.log, and
+# the like), meaningfully raising the cost of serving hostile scanning
+# traffic for no benefit this plugin needs. Scoping the new rule to
+# wp-content/uploads/ only gets the redirect working with zero change
+# to that attack surface everywhere else.
+#
+# APPLYING THIS
+# -------------
+# This is a one-line addition to the site's real .htaccess, not a file
+# to copy in wholesale (every real .htaccess also has site-specific
+# content — caching headers, domain redirects, security-plugin rules —
+# that this example deliberately omits). Back up the real .htaccess
+# first, add the one new RewriteRule line in the position shown above,
+# and verify with a direct request for a known-offloaded file's raw
+# uploads URL (expect a 302 to the bucket, not a 404).
+#
+# Below is the full standard block for reference, with the fix applied,
+# exactly as WordPress core generates it for a subdirectory Multisite
+# install (a subdomain install's block differs slightly — compare
+# against the site's actual block rather than assuming this one
+# matches byte-for-byte):
+
+# MULTISITE_HTACCESS_START
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+RewriteBase /
+RewriteRule ^index\.php$ - [L]
+RewriteRule ^wp-admin$ wp-admin/ [R=301,L]
+
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# Network Media Offload: let a genuinely-missing file under
+# wp-content/uploads fall through to WordPress instead of stopping at
+# a bare Apache 404, so this plugin's redirect-to-bucket can run. Only
+# reached once the -f/-d check above has already confirmed the file
+# isn't really there. See plan/07-OPEN-QUESTIONS.md #52.
+RewriteRule ^wp-content/uploads/ index.php [L]
+
+RewriteRule ^(wp-(content|admin|includes).*) $1 [L]
+RewriteRule ^(.*\.php)$ $1 [L]
+RewriteRule . index.php [L]
+# MULTISITE_HTACCESS_END

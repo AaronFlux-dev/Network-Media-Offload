@@ -349,7 +349,12 @@ logged and when.
   of this plugin's render-time filters at all, such as a link already
   sent in an old email — now redirects (302) to the verified bucket
   copy once WordPress's own routing has already determined the local
-  file is a 404, instead of just showing that 404. See
+  file is a 404, instead of just showing that 404. On an Apache
+  Multisite install, this also needs a one-line `.htaccess` addition —
+  WordPress core's own standard Multisite rewrite rule for
+  `wp-content`/`wp-admin`/`wp-includes` never reaches `index.php` for a
+  path that doesn't physically exist, so the redirect above can't run
+  without it. See `.htaccess-example` in the plugin root and
   `plan/07-OPEN-QUESTIONS.md` #52.
 - Post-Phase-5: dedicated-mode Test Connection now falls back to saved
   per-site bucket names when the AJAX request does not include the

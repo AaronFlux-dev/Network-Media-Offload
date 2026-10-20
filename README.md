@@ -59,6 +59,12 @@ actually works right now.
 - PHP 8.1+
 - Composer
 - A DigitalOcean Spaces account and access key/secret key
+- On Apache: one `.htaccess` line so a missing `wp-content/uploads/`
+  file falls through to WordPress instead of a bare server 404.
+  WordPress core's own standard Multisite rewrite rule doesn't do this
+  on its own — see `.htaccess-example` in the plugin root for the
+  exact line and why. Without it, the raw-upload-link redirect
+  described under "Rewrite embedded uploads links" below never runs.
 
 ## Setup
 
@@ -192,7 +198,14 @@ and two settings the site's own admin controls:
   feature prints on every page. It does not run in wp-admin, AJAX,
   REST, or Elementor editor/preview contexts, and it does not disable
   the normal WordPress attachment URL serving for already-offloaded
-  media.
+  media. This setting only covers content WordPress actually renders —
+  a direct request for a raw uploads URL from somewhere this plugin
+  never gets to rewrite (a link already sent in an old email, a
+  bookmark, a hotlink) is handled separately and always, regardless of
+  this setting: if the local file is gone, WordPress's own 404 for that
+  URL redirects to the verified bucket copy instead. On an Apache
+  Multisite install this needs one `.htaccess` line to actually fire —
+  see Requirements below and `.htaccess-example` in the plugin root.
 
 **Push existing media to bucket** pushes everything on the site not
 yet offloaded, through the same job queue Phase 3 built — not a

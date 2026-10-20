@@ -114,6 +114,7 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
                 <?php esc_html_e('Rewrite embedded uploads links', 'network-media-offload'); ?>
             </label>
             <p class="description"><?php esc_html_e('Replace direct /wp-content/uploads/ links in rendered page content with verified bucket URLs after the local file has been removed.', 'network-media-offload'); ?></p>
+            <p class="description"><?php esc_html_e('This only covers content WordPress renders. A direct visit to a raw uploads URL from somewhere this plugin never gets to rewrite — a link already sent in an old email, a bookmark, a hotlink — redirects to the bucket copy regardless of this setting, once the local file is gone.', 'network-media-offload'); ?></p>
         </fieldset>
 
         <?php submit_button(__('Save Changes', 'network-media-offload')); ?>
