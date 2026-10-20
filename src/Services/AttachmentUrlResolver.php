@@ -45,6 +45,64 @@ final class AttachmentUrlResolver
         add_filter('widget_text_content', [$this, 'filterContent'], 100);
         add_filter('elementor/frontend/the_content', [$this, 'filterContent'], 100);
         add_action('wp_print_styles', [$this, 'rewriteElementorCustomFontsInlineStyle'], PHP_INT_MAX);
+        add_action('template_redirect', [$this, 'redirectMissingUploadToBucket']);
+    }
+
+    /**
+     * None of the filters above help a request for the raw uploads URL
+     * itself — a link pasted into an email, a bookmark, a third-party
+     * hotlink — since nothing ever renders that URL through WordPress
+     * for a filter to intercept. Once retention removes the local file,
+     * that request just 404s. This only runs once WordPress has already
+     * decided the request is a 404, so it never competes with a normal
+     * page/attachment-page match.
+     */
+    public function redirectMissingUploadToBucket(): void
+    {
+        if (! is_404()) {
+            return;
+        }
+
+        $relativePath = $this->requestedUploadRelativePath();
+
+        if ($relativePath === null) {
+            return;
+        }
+
+        $url = $this->resolveRelativePath($relativePath);
+
+        if ($url === null) {
+            return;
+        }
+
+        // wp_safe_redirect() would reject the bucket's host (it isn't
+        // this site's own domain) and silently send visitors to
+        // home_url() instead — the opposite of what this is for.
+        wp_redirect($url, 302);
+        exit;
+    }
+
+    private function requestedUploadRelativePath(): ?string
+    {
+        $requestPath = wp_parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+
+        if (! is_string($requestPath) || $requestPath === '') {
+            return null;
+        }
+
+        $baseUrlPath = wp_parse_url(wp_get_upload_dir()['baseurl'], PHP_URL_PATH);
+
+        if (! is_string($baseUrlPath) || $baseUrlPath === '') {
+            return null;
+        }
+
+        $prefix = trailingslashit($baseUrlPath);
+
+        if (! str_starts_with($requestPath, $prefix)) {
+            return null;
+        }
+
+        return ltrim(rawurldecode(substr($requestPath, strlen($prefix))), '/');
     }
 
     public function filterAttachmentUrl(string $url, int $attachmentId): string

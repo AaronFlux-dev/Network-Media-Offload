@@ -63,6 +63,31 @@ namespace NetworkMediaOffload\Services {
     {
         return (string) ($response['body'] ?? '');
     }
+
+    function is_404(): bool
+    {
+        global $__nmo_test_is_404;
+
+        return (bool) ($__nmo_test_is_404 ?? false);
+    }
+
+    function wp_parse_url($url, $component = -1)
+    {
+        return parse_url((string) $url, $component);
+    }
+
+    final class RedirectStopException extends \RuntimeException
+    {
+    }
+
+    function wp_redirect(string $location, int $status = 302): bool
+    {
+        global $__nmo_test_redirects;
+
+        $__nmo_test_redirects[] = [$location, $status];
+
+        throw new RedirectStopException();
+    }
 }
 
 namespace NetworkMediaOffload\Support {
@@ -98,6 +123,7 @@ namespace Elementor {
 
 namespace NetworkMediaOffload\Tests\Unit {
     use NetworkMediaOffload\Services\AttachmentUrlResolver;
+    use NetworkMediaOffload\Services\RedirectStopException;
     use PHPUnit\Framework\TestCase;
 
     final class AttachmentUrlResolverElementorSvgTest extends TestCase
@@ -116,6 +142,8 @@ namespace NetworkMediaOffload\Tests\Unit {
             global $__nmo_test_wp_doing_ajax;
             global $__nmo_test_wp_is_serving_rest_request;
             global $__nmo_test_wp_styles;
+            global $__nmo_test_is_404;
+            global $__nmo_test_redirects;
 
             $wpdb = new class {
                 public string $base_prefix = 'wp_';
@@ -222,6 +250,8 @@ namespace NetworkMediaOffload\Tests\Unit {
             $__nmo_test_wp_doing_ajax = false;
             $__nmo_test_wp_is_serving_rest_request = false;
             $__nmo_test_wp_styles = null;
+            $__nmo_test_is_404 = false;
+            $__nmo_test_redirects = [];
             \Elementor\Plugin::$instance = null;
         }
 
@@ -238,6 +268,8 @@ namespace NetworkMediaOffload\Tests\Unit {
             global $__nmo_test_wp_doing_ajax;
             global $__nmo_test_wp_is_serving_rest_request;
             global $__nmo_test_wp_styles;
+            global $__nmo_test_is_404;
+            global $__nmo_test_redirects;
 
             $__nmo_test_attachment_metadata = [];
             $__nmo_test_attachment_mime_types = [];
@@ -250,7 +282,10 @@ namespace NetworkMediaOffload\Tests\Unit {
             $__nmo_test_wp_doing_ajax = false;
             $__nmo_test_wp_is_serving_rest_request = false;
             $__nmo_test_wp_styles = null;
+            $__nmo_test_is_404 = false;
+            $__nmo_test_redirects = [];
             \Elementor\Plugin::$instance = null;
+            unset($_SERVER['REQUEST_URI']);
         }
 
         public function test_elementor_inline_svg_meta_is_loaded_from_verified_offloaded_svg(): void
@@ -521,6 +556,97 @@ namespace NetworkMediaOffload\Tests\Unit {
                 [$css],
                 $__nmo_test_wp_styles->registered['elementor-pro-custom-fonts']->extra['after']
             );
+        }
+
+        public function test_404_on_missing_upload_redirects_to_bucket_url(): void
+        {
+            global $__nmo_test_is_404, $__nmo_test_redirects;
+
+            $__nmo_test_is_404 = true;
+            $_SERVER['REQUEST_URI'] = '/wp-content/uploads/2025/09/icon.svg';
+
+            try {
+                (new AttachmentUrlResolver())->redirectMissingUploadToBucket();
+                $this->fail('Expected redirectMissingUploadToBucket() to redirect and stop execution.');
+            } catch (RedirectStopException) {
+                // expected — the real method calls exit() right after wp_redirect()
+            }
+
+            $this->assertSame(
+                [['https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg', 302]],
+                $__nmo_test_redirects
+            );
+        }
+
+        public function test_404_with_query_string_still_matches(): void
+        {
+            global $__nmo_test_is_404, $__nmo_test_redirects;
+
+            $__nmo_test_is_404 = true;
+            $_SERVER['REQUEST_URI'] = '/wp-content/uploads/2025/09/icon.svg?ver=5';
+
+            try {
+                (new AttachmentUrlResolver())->redirectMissingUploadToBucket();
+                $this->fail('Expected redirectMissingUploadToBucket() to redirect and stop execution.');
+            } catch (RedirectStopException) {
+                // expected
+            }
+
+            $this->assertSame(
+                [['https://media-bucket.nyc3.digitaloceanspaces.com/sites/7/uploads/2025/09/icon.svg', 302]],
+                $__nmo_test_redirects
+            );
+        }
+
+        public function test_non_404_requests_are_left_alone(): void
+        {
+            global $__nmo_test_is_404, $__nmo_test_redirects;
+
+            $__nmo_test_is_404 = false;
+            $_SERVER['REQUEST_URI'] = '/wp-content/uploads/2025/09/icon.svg';
+
+            (new AttachmentUrlResolver())->redirectMissingUploadToBucket();
+
+            $this->assertSame([], $__nmo_test_redirects);
+        }
+
+        public function test_404_outside_uploads_path_is_left_alone(): void
+        {
+            global $__nmo_test_is_404, $__nmo_test_redirects;
+
+            $__nmo_test_is_404 = true;
+            $_SERVER['REQUEST_URI'] = '/some/other/page';
+
+            (new AttachmentUrlResolver())->redirectMissingUploadToBucket();
+
+            $this->assertSame([], $__nmo_test_redirects);
+        }
+
+        public function test_404_for_untracked_upload_path_is_left_alone(): void
+        {
+            global $__nmo_test_is_404, $__nmo_test_redirects;
+
+            $__nmo_test_is_404 = true;
+            $_SERVER['REQUEST_URI'] = '/wp-content/uploads/2025/09/unknown.jpg';
+
+            (new AttachmentUrlResolver())->redirectMissingUploadToBucket();
+
+            $this->assertSame([], $__nmo_test_redirects);
+        }
+
+        public function test_404_with_local_file_present_is_left_alone(): void
+        {
+            global $__nmo_test_is_404, $__nmo_test_redirects, $__nmo_test_existing_files;
+
+            $__nmo_test_existing_files = [
+                'C:/site/app/public/wp-content/uploads/2025/09/icon.svg',
+            ];
+            $__nmo_test_is_404 = true;
+            $_SERVER['REQUEST_URI'] = '/wp-content/uploads/2025/09/icon.svg';
+
+            (new AttachmentUrlResolver())->redirectMissingUploadToBucket();
+
+            $this->assertSame([], $__nmo_test_redirects);
         }
     }
 }

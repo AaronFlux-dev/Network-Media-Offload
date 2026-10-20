@@ -1734,3 +1734,68 @@ leftover `push_attachment` job was gone immediately after deletion
 object was independently confirmed gone, and the attachment did not
 appear in "Needs attention" at all. Full PHPUnit suite green throughout
 (66 tests).
+
+**52. Direct uploads URLs 404 once local retention removes the file —
+raised directly: already-sent emails referencing the original file
+URL.** Everything #42 and #49 already cover (post content, widgets,
+Elementor rendered content, inline JS, the Custom Fonts stylesheet)
+only rewrites a URL that's actually rendered through WordPress at some
+point. A URL that's never rendered again — most importantly, one
+already baked into an email sent before the file was offloaded — has
+no render pass for any of those filters to intercept. Once the local
+file is gone, a direct request for it just 404s, with nothing in this
+plugin ever getting a chance to redirect it.
+
+Confirmed before building anything: on this site's real nginx config
+(`error_page 404 = @wperror` rewriting through to `index.php`, the
+same standard pattern Apache's `.htaccess` achieves with
+`RewriteCond %{REQUEST_FILENAME} !-f`), a request for a uploads file
+that no longer exists on disk really does reach WordPress's PHP layer
+rather than being short-circuited by the webserver itself — confirmed
+live via `X-Powered-By` and a fully themed 404 page, not assumed.
+
+Decided: a new `AttachmentUrlResolver::redirectMissingUploadToBucket()`
+hooked to `template_redirect`, gated on `is_404()` so it only ever runs
+once WordPress has already failed to match anything else — it never
+competes with a real page, attachment page, or any other 404 handler.
+Extracts the request path's uploads-relative portion the same way
+`wp_get_upload_dir()['baseurl']` is used everywhere else in this class,
+and resolves it through the exact same `resolveRelativePath()` the
+embedded-content rewriter (#42) already uses — no second lookup path,
+no second definition of "is this file actually verified and gone
+locally." Deliberately **not** gated behind the "Rewrite embedded
+uploads links" per-site setting: that setting is about not rewriting
+rendered page content under an editor's feet (the real risk #42's
+follow-up fix found), which has nothing to do with a URL nobody is
+editing — there's no scenario where fixing a dead direct link is
+unwanted. Issues a real `wp_redirect()` (not `wp_safe_redirect()`,
+which would reject the bucket's own host as unrecognized and silently
+send the visitor to `home_url()` instead — the opposite of the point)
+with a 302, matching this plugin's existing position of never baking
+in a permanent assumption about where a file lives (`plan/
+07-OPEN-QUESTIONS.md`'s own established stance via #26/#34's "pin what
+was true at push time, don't re-promise it forever").
+
+Checked directly rather than assumed, after an initial concern that
+only a 301 redirect is reliable for email clients: no evidence supports
+that distinction. The one real, documented email-client redirect
+compatibility problem is with 308 (and by extension 307) specifically
+— some clients' HTTP stacks mishandle those newer, method-preserving
+codes — and the documented fix for that is itself "use 301 or 302,"
+treated as interchangeable. Gmail and Yahoo both proxy and cache
+images server-side regardless of redirect type (observed around 72
+hours for a successful fetch, reportedly much longer for a cached
+failure) — a real operational factor, but orthogonal to 301 vs. 302.
+
+Verified live end to end: created a real attachment, pushed it through
+`PushAttachmentService` to the real `spacestest` bucket (original plus
+two derivative sizes), removed all three local files the same way
+retention cleanup does (`LocalFileRemover::remove()`), then requested
+each raw `/wp-content/uploads/...` URL directly over HTTP with no
+admin session. Both the original and the derivative returned `302`
+with `Location` pointing at the correct bucket URL; following the
+redirect returned a real `200` with the correct content type and the
+exact uploaded byte count. A third request for a path this plugin
+never tracked was confirmed to still fall through to WordPress's
+normal themed 404, unmodified. 6 new PHPUnit tests added (72 total,
+all green).

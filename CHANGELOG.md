@@ -344,6 +344,13 @@ logged and when.
   in that same rewriter: an unquoted CSS `url(...)` reference (no
   surrounding quotes) was not matched before this fix, only quoted or
   whitespace/HTML-delimited ones.
+- Post-Phase-5: a direct request for an original or derivative file's
+  raw `/wp-content/uploads/...` URL — one that never passes through any
+  of this plugin's render-time filters at all, such as a link already
+  sent in an old email — now redirects (302) to the verified bucket
+  copy once WordPress's own routing has already determined the local
+  file is a 404, instead of just showing that 404. See
+  `plan/07-OPEN-QUESTIONS.md` #52.
 - Post-Phase-5: dedicated-mode Test Connection now falls back to saved
   per-site bucket names when the AJAX request does not include the
   dedicated bucket table, instead of treating the missing POST key as
