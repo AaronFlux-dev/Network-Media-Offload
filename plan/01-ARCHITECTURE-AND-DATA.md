@@ -254,3 +254,70 @@ reasoning behind each piece below.
   derivative, which produces new bytes and goes through the ordinary
   revision-bump path (`AttachmentEditedSubscriber`) instead of a
   dedicated "regenerated" flag.
+
+## 6. Phase 7 additions
+
+One new table, three new columns, no new job type — see
+`07-OPEN-QUESTIONS.md` #53 for the full reasoning, including why an
+earlier "immediate job for a superseded file" idea was dropped in favor
+of everything going through one sweep, and why restoring to any past
+point turned out to be no harder than restoring to the most recent one.
+
+- **`network_media_network_settings` gains three columns**:
+  `backup_bucket_name`, `backup_retention_days` (default 30),
+  `backup_scheduled_hour` (nullable — null means no automatic schedule;
+  see `05-ADMIN-UI.md` §2 for what that means for the manual button).
+  No separate `backup_enabled` column — `backup_bucket_name !== ''` is
+  the configured signal on its own, same as every other "is this set
+  up" check in this plugin. Network-wide, same reasoning as credentials
+  and bucket mode in `03-MULTISITE-AND-STORAGE.md` §1.
+- **`network_media_object_files` gains real use of the existing
+  `obsolete` status**, named in this table's status list above but
+  never actually set by any current code path (today's
+  `cleanupSupersededRevisions()` jumps straight from `verified` to
+  `deleted`) — and only when backup is configured at all; with backup
+  off, that method is unchanged. It means "superseded, not yet backed
+  up, not yet safe to delete from the live bucket."
+- **`network_media_object_files` gains two columns, `backed_up_at` and
+  `archived_at`** (both nullable datetime). `backed_up_at` is set the
+  moment a verified file's current revision is mirrored into the backup
+  bucket's `current/` prefix — lets the sweep ask for exactly what
+  needs mirroring (`backed_up_at IS NULL`) without listing or diffing
+  anything. `archived_at` is set the moment an `obsolete` file's
+  archive copy succeeds, right before it's deleted live — it's what a
+  later restore uses to know exactly which `archive/<date>/` folder
+  holds that row's bytes. Both are the same "known for free the moment
+  it happens" shape as `verified_at`.
+- **No new job type, and `network_media_jobs` isn't used by this
+  feature at all.** Once a superseded file waits for the same sweep
+  instead of an immediate job, there's no longer a per-event trigger
+  to queue — the sweep itself just queries
+  `status = 'obsolete'`/`backed_up_at IS NULL` directly on each tick,
+  the same shape `QueueDrainService` already uses against
+  `network_media_jobs` for "Process queue now" (drive the dispatcher in
+  a loop; no new rows created). A row that fails to copy simply isn't
+  updated and gets retried by the next tick's same query — no
+  attempt-counting needed.
+- **New table: `network_media_backup_runs`** — one row per sweep
+  execution (scheduled or manual): `id`, `started_at`, `completed_at`,
+  `triggered_by` ('scheduled' | 'manual'), `name`, `note` (nullable),
+  `files_mirrored`, `files_archived`, `status`. This is what the
+  restore popup's review table reads — picking a point in time to
+  restore to needs a real catalog, not a live bucket-folder listing on
+  every page load, the same "don't rescan external state to render a
+  screen" reasoning already behind `has_local_copy`.
+- **Restoring to any past run is a query against existing columns, not
+  new storage.** `created_at`, `archived_at`, and the `obsolete`/
+  `deleted` statuses together already say exactly what was live at any
+  past instant per file — see `07-OPEN-QUESTIONS.md` #53 for the two
+  queries this reduces to (what to remove, what to bring back).
+- **`Storage\SpacesClient::copy()`** — a new method alongside
+  `put()`/`head()`/`delete()`/`get()`, a server-side `CopyObject` call.
+  The one new piece of infrastructure this phase needs; the bytes move
+  bucket-to-bucket on DigitalOcean's own infrastructure, never through
+  the WordPress server.
+- **Retention pruning of old dated archive folders is not a job either.**
+  It has no single media object to attach to — it's bucket-wide
+  maintenance against a date-prefixed folder structure, the same
+  category as `reclaimStaleLocks()` or `SiteDeletedSubscriber`'s
+  cleanup. The sweep does this pruning directly too, in the same pass.

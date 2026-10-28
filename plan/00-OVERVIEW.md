@@ -38,6 +38,14 @@ already-offloaded files to a *different* bucket remains a distinct,
 unbuilt, explicitly-confirmed action if it's ever wanted. See
 `07-OPEN-QUESTIONS.md` #45.
 
+Backup was never explicitly on this exclusion list, but it was never
+built either — once retention removes a local copy, that file has
+exactly one copy anywhere, and nothing in this plan protects it or
+allows restoring a past state the way a server backup already restores
+everything else. Raised directly once offloaded media was actually
+live on production: Phase 7 of `06-ROADMAP.md`. See
+`07-OPEN-QUESTIONS.md` #53.
+
 ## Core promise
 
 For every attachment pushed to the bucket:
@@ -61,7 +69,7 @@ For every attachment pushed to the bucket:
   what happens when you click "push existing media."
 - `05-ADMIN-UI.md` — the actual screens, what's on them, and the
   self-explanatory/progress-bar requirements.
-- `06-ROADMAP.md` — build phases. Five, not eleven.
+- `06-ROADMAP.md` — build phases, each one shippable on its own.
 - `07-OPEN-QUESTIONS.md` — running list of decisions that come up
   during implementation, resolved as they're answered.
 - `08-WORKING-RULES.md` — how this plan, the plugin's `README.md`, and

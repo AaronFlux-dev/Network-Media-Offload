@@ -14,6 +14,10 @@ super admin only):
 - If dedicated: a list of every site on the network with a bucket
   name field for each (blank = not yet configured, offloading stays
   off for that site until it's set).
+- Backup bucket name, retention period, and scheduled hour (Phase 7 —
+  see `06-ROADMAP.md` Phase 7 and `07-OPEN-QUESTIONS.md` #53). One
+  shared backup bucket for the whole network, same reasoning as
+  everything else on this list: one decision, not one per site.
 
 Site admins cannot see or change credentials, bucket names, or bucket
 mode. This was your explicit call — one centralized point of control
@@ -99,13 +103,11 @@ The object key (§4) decides where a file lives *inside* a bucket. The
 delivery domain decides what URL WordPress actually shows for it —
 these are separate settings.
 
-**Default: the DigitalOcean-provided domain for that bucket.** You've
-said you're starting with DO's own domains, not a custom domain — so
-by default, each bucket's public URL is built from the standard
-DigitalOcean Spaces domain pattern for that bucket and region
-(something like `https://{bucket}.{region}.digitaloceanspaces.com` —
-the exact format gets confirmed against DigitalOcean's real behavior
-during Phase 1, not assumed here).
+**Default: the DigitalOcean-provided domain for that bucket.** Each
+bucket's public URL is built from the standard DigitalOcean Spaces
+domain pattern for that bucket and region:
+`https://{bucket}.{region}.digitaloceanspaces.com`
+(`Storage\DeliveryUrl::build()`).
 
 **Overridable per bucket, at any time.** Both `shared_delivery_domain`
 (shared mode) and each site's `dedicated_delivery_domain` (dedicated

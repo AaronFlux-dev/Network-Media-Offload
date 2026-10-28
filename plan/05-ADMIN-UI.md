@@ -64,6 +64,32 @@ competing for attention inside Settings' own submenu list)
   ticking until the network-wide queue is empty or **Stop** is
   clicked. Stop only stops the popup from watching — it never undoes a
   job already processed. See `plan/07-OPEN-QUESTIONS.md` #30 and #33.
+- **Backup section (Phase 7)**: a backup bucket name field, a retention
+  period in days (default 30), and an optional scheduled hour for the
+  automated sweep (blank means no automatic schedule). Plain-language
+  note on what this covers: new files are mirrored and superseded files
+  are archived-then-removed from the live bucket, both on the same
+  sweep — a file is never removed from the live bucket until its backup
+  copy exists, but that happens at the next sweep, not instantly.
+  A **"Back up now"** button — same shape as **Process queue now** (no
+  review table; nothing to select), a progress popup that keeps running
+  the same sweep until there's nothing left or the admin stops watching
+  — but **only shown when no scheduled hour is set**. A configured
+  schedule is trusted to be enough on its own, unlike the queue's own
+  button, which stays useful even with cron configured. See
+  `plan/07-OPEN-QUESTIONS.md` #53.
+- **Restore (Phase 7)**: a **Restore from backup** button opens a popup
+  that first asks which bucket (one site, in dedicated mode), then lists
+  every past run for that bucket (`network_media_backup_runs`) in a
+  review-style table — date, name, note, and how many files it covered
+  — not just the most recent one. Any past run can be picked, at the
+  same cost regardless of how far back it is. Picking a run shows a
+  plain-language confirmation ("this will restore N files to their
+  state as of {date} and remove M files added since — this cannot be
+  undone"), then a progress popup for the actual restore against the
+  live bucket. Restoring the matching site/database backup for that
+  same point is a separate step outside this plugin — this only ever
+  restores the bucket. See `plan/07-OPEN-QUESTIONS.md` #53.
 
 ## 3. Per-Site screen (each connected site's own admin)
 
@@ -90,8 +116,8 @@ this menu and related Media Library controls.
   with a one-line explanation of what turning it off means (existing
   offloaded files stay offloaded; new uploads just won't be pushed
   automatically).
-- Status summary: counts of Local only / Queued / Uploading /
-  Verifying / Offloaded / Failed for this site.
+- Status summary: counts of Local only / Queued / Pushing / Offloaded /
+  Failed / Missing for this site.
 - **Push existing media to bucket** button — always shows exactly how
   many files and roughly how much data will be affected first. Clicking
   it opens a **review table** listing every un-offloaded file (each

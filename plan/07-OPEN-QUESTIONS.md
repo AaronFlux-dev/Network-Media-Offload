@@ -1850,3 +1850,263 @@ a fix like this against a cached production site; a cache purge
 (hosting panel or `PURGE` request, where allowed) is required to see
 the corrected behavior on a URL that was already hit and cached as
 missing.
+
+**53. Backup and point-in-time recovery for offloaded media — moves to
+Phase 7.** Raised directly: this plugin's entire value proposition is
+removing the local copy once a file is verified in the bucket, but
+nothing in this plan backs up the bucket itself. The live site's own
+server backup (Cloudways, in this case) only covers local disk and the
+database — once retention removes a file locally, that file has
+exactly one copy anywhere, with no way to recover it if it's ever lost
+from the bucket side (a bad bulk delete, a compromised key, provider-
+side data loss). The ask, stated directly: the ability to restore both
+the site and the bucket to a specific past point together, the same
+way restoring a server backup already works — not just protection
+against the bucket disappearing outright.
+
+**Why this isn't just "turn on bucket versioning."** Investigated
+directly before designing anything else, since DigitalOcean Spaces does
+support S3-style versioning. Versioning keeps every past version of
+every object, but gives no way to say "put the whole bucket back to how
+it looked at a specific time" — AWS doesn't offer that for S3 either.
+Reconstructing a point in time from version history means walking every
+object's version list, which direction third-party tools like
+`s3-pit-restore` exist for. More importantly, versioning does not by
+itself solve "restore to yesterday" the way the site's own backup
+already does — that needs a dated snapshot a restore can be applied
+against directly, which is what this design builds instead.
+
+**Why not an external sync tool (`rclone sync --backup-dir`), run
+outside the plugin.** This was the first design explored, and it's a
+real, workable pattern: a nightly job syncs the live bucket to a
+separate backup bucket, moving anything changed or deleted that day
+into a dated folder first rather than discarding it — restoring to a
+past day means applying that day's folder in reverse. Rejected as
+*infrastructure*, not as a technique: it needs a real binary and system
+cron on a box with Spaces access, which contradicts this plugin's own
+"no infra beyond WordPress itself" principle — the same principle
+already on record for why WP-CLI is explicitly out of scope
+(`NetworkSettingsController`'s "Process queue now" button exists
+specifically because most admins on a managed host can't set up a real
+crontab). Decided directly: build backup as a feature of the plugin
+itself — a new phase, not external tooling the plugin merely needs to
+stay compatible with — reusing the exact dated-folder-on-change idea
+above, implemented natively.
+
+**No new library needed for the sync itself.** `aws/aws-sdk-php` (the
+plugin's existing, only storage dependency, already wrapped by
+`SpacesClient`) supports a server-side `CopyObject` call — DigitalOcean
+copies the bytes bucket-to-bucket on its own infrastructure, nothing
+routes through the WordPress server. `SpacesClient` gains one new
+method alongside `put()`/`head()`/`delete()`/`get()`, the same shape as
+Phase 6's own single addition (`01-ARCHITECTURE-AND-DATA.md` §5).
+
+**Why this is driven by this plugin's own manifest, not a bucket diff.**
+A generic sync (rclone included) has to list both buckets and compare
+them to find what changed — real work, and it can't tell "this file
+changed" from "this file was deleted and a different file happens to
+share old bytes" without guessing. This plugin already knows, per file,
+exactly when it was pushed, verified, and superseded
+(`network_media_object_files`) — there is nothing to diff. The backup
+job acts on specific rows the plugin already knows need backing up, the
+same way `push_attachment`/`pull_attachment`/`regenerate_derivatives`
+already act on specific rows rather than rescanning anything.
+
+**One trigger, not two.** An earlier pass considered an immediate
+backup for a superseded file (Safety Rule 3 — "replace before delete"
+— seemed to demand it) plus a separate scheduled backup for everything
+else. Dropped: a file about to be superseded doesn't need backing up
+*that instant*. It only needs to be backed up before it's actually
+removed from the live bucket, and "before the next scheduled sweep"
+already satisfies that, since the sweep is also what performs the
+removal. There's no case where the live copy goes away faster than the
+schedule gets to it. One trigger, one sweep, for everything.
+
+**Marking `obsolete` is itself conditional on backup being configured —
+this is the important part.** If no backup bucket is set, nothing about
+today's behavior changes at all: `PushAttachmentService::cleanupSupersededRevisions()`
+keeps deleting a superseded revision's files directly, the exact
+current code path, not touched. `obsolete` (an object-file status
+already named in `01-ARCHITECTURE-AND-DATA.md`'s schema comment but
+never actually set by any real code path today — the real code jumps
+straight from `verified` to `deleted`) is only ever set when backup is
+actually configured — there is no reason to mark anything, or change
+any existing behavior, for a network that hasn't turned this on.
+
+```text
+A revision is superseded (an edit, a regenerate)
+        ↓
+Is a backup bucket configured?
+  NO  → exactly today's behavior: delete the superseded files directly,
+        mark 'deleted' — nothing about this phase changes anything here
+  YES → mark 'obsolete' instead of deleting; no bucket action yet
+        ↓
+      (next scheduled sweep, or "Back up now" if no schedule is set)
+        ↓
+      CopyObject into backup-bucket/{source}/archive/{date}/{key}
+        ↓
+      Copy confirmed → live copy deleted, row marked 'deleted'
+        (never the reverse order — same "replace before delete"
+        guarantee, just satisfied by the sweep instead of immediately)
+```
+
+**No new job type, and no use of `network_media_jobs` at all for this
+feature.** With one sweep instead of two triggers, the sweep's own
+shape is just "find rows matching a condition, act on each, repeat
+until none are left" — exactly
+`QueueDrainService`'s shape (`JobDispatcher::dispatch()` in a loop), not
+`BatchJobRunner`'s (no admin-selected attachment list, nothing to
+queue). A `BackupSweepService` queries `network_media_object_files`
+directly each tick — `status = 'obsolete'` rows (archive-then-delete)
+and `status = 'verified' AND backed_up_at IS NULL` rows (mirror-only,
+below) — the same way `QueueDrainService` queries `network_media_jobs`
+directly rather than creating new rows to track its own progress. A
+file that fails to copy simply stays in its current state and gets
+picked up again by the next sweep tick — the query itself is the retry,
+no attempt-counting needed.
+
+**Newly-verified files get mirrored on the same sweep, not archived.**
+A file that just verified for the first time isn't replacing anything,
+so there's nothing to version — it goes to
+`backup-bucket/{source}/current/{key}`, not `archive/`. Needs one new
+column to avoid re-copying every verified file on every sweep:
+`network_media_object_files.backed_up_at` (nullable datetime), set the
+moment that row's `current/` copy succeeds — the same "set once, known
+for free at the moment it happens" shape as `verified_at`/`has_local_copy`.
+The sweep's query for this half is simply `backed_up_at IS NULL`.
+
+**Bucket layout: one backup bucket, namespaced by source bucket name —
+confirmed directly.** `backup-bucket/<source-bucket-name>/current/...`
+mirrors every file's current location; `backup-bucket/<source-bucket-
+name>/archive/<date>/...` holds whatever `current/` held before being
+replaced or removed on that date — the `--backup-dir` shape researched
+earlier, built with `CopyObject` instead of a shelled-out sync. One
+bucket rather than one per site: DigitalOcean bills storage account-
+wide (up to 100 buckets) on a single plan regardless of bucket count,
+so splitting buckets buys isolation, not cost savings, and one bucket
+is simpler to operate for a network with five dedicated buckets today
+and room to grow. Confirmed acceptable to run with one bucket; revisit
+only if a specific site ever needs contractually separate backup
+storage.
+
+**Where configuration lives: `network_media_network_settings`, not
+per-site.** Confirmed directly — the backup bucket, retention, and
+schedule are one network-wide decision, the same reasoning already
+applied to credentials and bucket mode in `03-MULTISITE-AND-STORAGE.md`
+§1. New columns: `backup_bucket_name`, `backup_retention_days`
+(**confirmed default: 30**, the Cloudways reference point), and
+`backup_scheduled_hour` (nullable; null means no automatic schedule —
+see below for what that means for the manual button). No separate
+on/off column — see below.
+
+**"Back up now" only appears when no schedule is set — confirmed
+directly, a real divergence from "Process queue now."** Unlike the
+queue (which always benefits from a same-visit nudge regardless of
+cron), a configured schedule here is trusted to be sufficient on its
+own — the button only shows when `backup_scheduled_hour` is null,
+making it the only way to trigger a sweep rather than a redundant
+same-visit convenience alongside an existing schedule. If backup is
+enabled with no schedule configured, the button is also the only thing
+that ever clears an `obsolete` row — worth knowing, since that means a
+"backup enabled, no schedule, button never clicked" network behaves
+like backup was never turned on for cleanup purposes, just slower to
+notice.
+
+**Retention pruning doesn't fit the per-attachment job shape, and
+that's fine.** Deleting `archive/<date>/` folders older than
+`backup_retention_days` isn't about any one media object — it's bucket-
+wide maintenance, the same category as `reclaimStaleLocks()` or
+`SiteDeletedSubscriber`'s cleanup, neither of which goes through
+`network_media_jobs` either. Pruning runs directly from the same sweep,
+not as a job of any kind.
+
+**No separate `backup_enabled` column — dropped after review.** Every
+other "is this configured" check in this plugin is "is the bucket name
+set" (`NetworkSettings::hasBucketForSite()`), never a name field plus
+its own toggle. `backup_bucket_name !== ''` is the enablement signal on
+its own, same as everywhere else. One fewer setting, no behavior lost.
+
+**Restore to any past run, not just the most recent.** An earlier pass
+scoped this to the latest run only, treating an older restore as a
+day-by-day chain of undos (walk backward through every `archive/`
+folder between now and the target date, reversing each in turn) — real,
+but real complexity, and not what was asked for. This plugin already
+has something a generic bucket backup tool doesn't: a per-revision row
+with real timestamps for exactly when each file became live and when it
+stopped being. That turns "what should exist as of any arbitrary past
+moment" into one direct query per bucket, not a replay:
+
+- **Remove**: any `network_media_object_files` row still live today
+  whose `created_at` is *after* the chosen restore point — it didn't
+  exist yet at that moment.
+- **Bring back**: any row now `obsolete`/`deleted` whose `created_at`
+  is at or before the restore point and whose own superseded-at/
+  deleted-at moment is *after* it — that row was the live, correct file
+  at that exact instant.
+- **Leave alone**: everything else — already correct before the
+  restore point, unchanged since.
+
+Restoring to last month costs the same query shape as restoring to
+yesterday. This needs one more column found while working this out:
+**`network_media_object_files.archived_at`** (nullable datetime,
+alongside `backed_up_at`), set the moment an obsolete file's archive
+copy succeeds — it's what tells a restore exactly which
+`archive/<date>/` folder holds that row's bytes, rather than guessing
+from `updated_at`.
+
+**Restore is scoped to one bucket at a time, not the whole network.**
+The original ask was restoring *a site* — singular, one problem, not
+every site's bucket at once. Since the archive layout is already
+namespaced per source bucket, a restore picks one bucket (one site, in
+dedicated mode) and a run, not "restore everything." Worth being
+explicit that this restores the **bucket only** — the matching
+WordPress/database state for that same moment comes from the admin's
+own separate server backup restore (Cloudways, in this case); this
+plugin has no way to roll that back in sync, and isn't trying to — the
+two are meant to be paired by whoever's doing the restore, same as the
+original ask described.
+
+**A real restore UI, not just a runbook.** The restore side needs its
+own catalog to browse, which nothing currently
+tracks: a new **`network_media_backup_runs`** table, one row per sweep
+(scheduled or manual) — `id`, `started_at`, `completed_at`,
+`triggered_by` ('scheduled' | 'manual'), `name`, `note` (nullable,
+settable when triggering manually), `files_mirrored`, `files_archived`
+(split rather than one combined count, so a row can actually say
+something — "14 new, 3 replaced"), and `status`. This is what the
+restore popup's review table reads from (bucket, date, name, note)
+rather than listing bucket folders live on every page load, the same
+"don't rescan external state to render a screen" reasoning already
+behind `has_local_copy` and the cached existing-media-push preview.
+Picking a bucket and a run opens a plain-language confirmation ("this
+will restore N files to their state as of {date} and remove M files
+added since — this cannot be undone"), then a progress popup during the
+actual restore — the same visual shell every bulk action here uses, but
+not a `BatchJobRunner` consumer: there's no admin-selected attachment
+list, the two queries above are the whole job.
+
+**Not a WP-CLI command.** Checked directly rather than assumed: this
+plugin has no registered `WP_CLI::add_command()` anywhere, and
+`NetworkSettingsController` states outright that WP-CLI is explicitly
+out of scope, for the same "most admins on a managed host can't use it"
+reason driving this whole design. The `scripts/*.php` repair tools are
+the one existing exception, and they're framed as optional one-off
+fixes for someone who happens to have WP-CLI access — never load-
+bearing for normal operation.
+
+**WP-Cron reliability for the scheduled hour — same answer as the push
+queue, not a new one.** `QueueHealthNotice` already covers exactly this
+shape of gap (visit-triggered cron, no guarantee on a quiet network) by
+surfacing it rather than fixing it. Backup gets the same treatment: a
+notice, gated the same way, checking whether a run actually completed
+within a reasonable window of today's configured hour — not a new
+mechanism, a second instance of one that already exists.
+
+**Still open, not yet decided:**
+- Whether `CopyObject` works as needed across two buckets in the same
+  DigitalOcean account/region the way it does in AWS S3 — assumed, not
+  yet verified against the real API. First thing to check once
+  implementation starts, before building anything on top of it.
+- Exact admin UI copy and field layout for the new Backup and Restore
+  sections — left for implementation time, same as every other screen
+  in this plugin.

@@ -1,6 +1,6 @@
 # Roadmap
 
-Six phases. Each one produces something you can actually click on and
+Seven phases. Each one produces something you can actually click on and
 see working before moving to the next.
 
 ## Phase 1 — Foundation + connection
@@ -174,6 +174,78 @@ on both sides, repair whatever's repairable with an explicit button
 press, and the one case that's genuinely unrecoverable (missing
 everywhere) is named as such rather than silently left showing
 "Offloaded."
+
+## Phase 7 — Backup and point-in-time recovery
+
+Raised directly: once retention removes a local file, that file has
+exactly one copy anywhere — the bucket. The live site's own server
+backup covers local disk and the database, not the bucket, so there is
+currently no way to restore a past state of offloaded media the way a
+server backup already restores everything else. See
+`07-OPEN-QUESTIONS.md` #53 for the full design reasoning, including why
+this is a plugin feature rather than external infrastructure (rclone
+and S3 versioning were both considered and rejected for that reason),
+and why bucket versioning alone doesn't solve "restore to yesterday."
+
+- A new network-wide **Backup** section (network settings only, same
+  reasoning as credentials/bucket mode): a backup bucket name, a
+  retention period in days (default 30), and an optional scheduled
+  hour.
+- `SpacesClient` gains one new method, `copy()` — a server-side
+  `CopyObject` call, the same kind of single addition Phase 6 needed
+  for `get()`. Nothing routes through the WordPress server.
+- A superseded revision is no longer deleted from the bucket directly
+  — but only once backup is actually configured. With backup off,
+  nothing changes: the file is deleted exactly as it is today. With
+  backup on, it's marked `obsolete` (a status already named in the
+  schema, never previously set) instead, and left alone until the next
+  sweep backs it up and deletes it as one step — "replace before
+  delete" satisfied by the sweep being what performs the delete, not by
+  rushing the backup ahead of a schedule. One trigger, not an immediate
+  one plus a scheduled one.
+- A newly-verified file is mirrored (not archived) by the same sweep,
+  tracked by a new `backed_up_at` column so an unchanged file is never
+  re-copied on a later sweep.
+- The sweep itself — scheduled at the configured hour, or triggered by
+  a **"Back up now"** button — queries `network_media_object_files`
+  directly for what needs backing up, the same shape "Process queue
+  now" already uses (`QueueDrainService`), not a new job type. The
+  button only appears when no schedule is configured; a configured
+  schedule is trusted on its own, unlike the queue's own always-visible
+  button.
+- Backup bucket layout: one shared bucket, namespaced per source bucket
+  (`<backup-bucket>/<source-bucket>/current/...` and
+  `.../archive/<date>/...` for whatever `current/` held before being
+  replaced or removed) — the dated-snapshot shape a restore applies
+  against, built natively instead of via an external sync tool.
+- Retention pruning of old dated archive folders is bucket-wide
+  maintenance, not a per-attachment job — it runs directly from the
+  same sweep, the same way `reclaimStaleLocks()` and
+  `SiteDeletedSubscriber` already do maintenance outside the job queue
+  where the work isn't about one media object.
+- A real restore UI: a new `network_media_backup_runs` table (one row
+  per sweep, scheduled or manual) feeds a review-table-style popup —
+  pick one bucket, then any past run (not only the most recent), by
+  date, name, note, and file counts. Restoring to an older run costs
+  the same two queries as restoring to a recent one, since each file's
+  own revision history already records exactly when it was live —
+  nothing needs replaying day by day.
+
+No WP-CLI command — confirmed this plugin has none anywhere, and
+deliberately so (`NetworkSettingsController`'s own "Process queue now"
+button exists for exactly this reason). A manual button plus a
+configurable schedule, not a command line, consistent with everything
+else here.
+
+Exit condition: a network admin can configure a backup bucket, a
+retention period, and an optional schedule; see newly-pushed media get
+mirrored and superseded files get archived-then-removed on that
+schedule or on demand; confirm a superseded file is never deleted from
+the live bucket before its backup copy exists; and pick any one
+bucket's past run and restore it from a real admin screen, not a
+runbook alone — understanding that this restores the bucket only, paired
+by the admin with their own separate site/database restore for the same
+point in time.
 
 ## What's still deliberately not in this roadmap
 

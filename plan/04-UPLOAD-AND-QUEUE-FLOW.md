@@ -284,3 +284,93 @@ best-effort re-creation that can differ from what was previously
 verified. Scoped to attachments this plugin tracks as offloaded, not a
 general "fix any attachment's missing thumbnails" tool — see
 `07-OPEN-QUESTIONS.md` #48.
+
+## 8. Backup (Phase 7)
+
+One trigger — a sweep, scheduled or manual — handles everything.
+`02-SAFETY.md` rule 3 ("replace before delete") still governs a
+superseded file, but satisfying it doesn't require rushing the backup
+ahead of schedule: it only requires that the sweep backs a file up
+*before* the same sweep deletes it, which is automatically true since
+both steps happen together. An earlier design split this into an
+immediate path and a scheduled path — see `07-OPEN-QUESTIONS.md` #53
+for why that was dropped in favor of one sweep.
+
+### Backup is entirely conditional on being configured
+
+```text
+A revision is superseded (an edit, a regenerate)
+        ↓
+Is a backup bucket configured?
+  NO  → exactly today's behavior: delete the superseded files directly,
+        mark 'deleted'. Nothing in this section applies.
+  YES → mark 'obsolete' instead of deleting; no bucket action yet
+```
+
+With backup off, this phase changes nothing about existing behavior at
+all.
+
+### The sweep: scheduled, or "Back up now"
+
+```text
+Scheduled hour arrives, OR an admin clicks "Back up now"
+        ↓
+A network_media_backup_runs row created (status: running)
+        ↓
+Repeat in batches, same shape as the queue dispatcher:
+  - Every 'obsolete' file:
+      CopyObject → backup-bucket/{source}/archive/{today}/{key}
+      confirmed → set archived_at = now, delete live copy, mark 'deleted'
+  - Every 'verified' file with backed_up_at IS NULL:
+      CopyObject → backup-bucket/{source}/current/{key}
+      confirmed → set backed_up_at = now
+        ↓
+Nothing left in either category
+        ↓
+Prune archive/{date}/ folders older than the configured retention
+        ↓
+Mark the backup_runs row completed
+```
+
+"Back up now" only appears when no schedule is configured
+(`05-ADMIN-UI.md` §2) — unlike "Process queue now," which is always
+useful alongside cron, a configured schedule here is trusted to be
+sufficient on its own. The sweep itself follows "Process queue now"'s
+shape exactly (`QueueDrainService`'s plain start/tick/stop): no admin-
+selected candidate list, just the same query run repeatedly until
+nothing matches or the admin stops watching.
+
+### Restoring to any past point, for one bucket
+
+A real admin screen, not just a runbook (`05-ADMIN-UI.md` §2): pick a
+bucket, then pick a row from `network_media_backup_runs` (date, name,
+note, counts) to restore to. Any past run, not only the most recent —
+each file's own revision-row history already records exactly when it
+was live, so restoring to last month costs the same two queries as
+restoring to yesterday:
+
+```text
+Admin picks a bucket and a past run (restore point = that run's time)
+        ↓
+Query 1 — remove: object_files rows for this bucket, still live today,
+created_at > restore point (didn't exist yet at that moment)
+        ↓
+Query 2 — bring back: object_files rows now obsolete/deleted,
+created_at <= restore point, but superseded/deleted after it
+(this was the live, correct file at that exact instant)
+        ↓
+Confirmation: "This will restore N files to their state as of {date}
+and remove M files added since — this cannot be undone."
+        ↓
+Progress popup: delete each Query 1 file from the live bucket; for each
+Query 2 file, CopyObject its archived bytes (found via its own
+archived_at date) back to its live position
+```
+
+This restores the **bucket only**. The matching WordPress/database
+state for that same point comes from the admin's own separate server
+backup restore — this plugin has no way to roll that back in sync, and
+isn't trying to; the two are meant to be paired by whoever's doing the
+restore. See `07-OPEN-QUESTIONS.md` #53 for the reasoning behind this
+mechanism and what's still open (mainly: confirming `CopyObject` works
+as needed across two buckets on the real API).
