@@ -110,13 +110,16 @@ final class BackupRunRepository
         )) > 0;
     }
 
-    public function latestCompletedAt(): ?string
+    public function latestFinished(): ?BackupRun
     {
         global $wpdb;
 
-        $value = $wpdb->get_var('SELECT MAX(completed_at) FROM ' . Tables::backupRuns() . ' WHERE completed_at IS NOT NULL');
+        $row = $wpdb->get_row(
+            'SELECT * FROM ' . Tables::backupRuns() . ' WHERE completed_at IS NOT NULL ORDER BY completed_at DESC, id DESC LIMIT 1',
+            ARRAY_A
+        );
 
-        return $value === null ? null : (string) $value;
+        return $row === null ? null : $this->fromRow($row);
     }
 
     /**

@@ -14,6 +14,7 @@
  * @var array<int, \NetworkMediaOffload\Persistence\BackupRun> $restorableRuns
  * @var array<int, string> $restorableBuckets
  * @var bool $justUpdated
+ * @var string|null $backupCheckError
  */
 
 if (! defined('ABSPATH')) {
@@ -27,6 +28,15 @@ if (! defined('ABSPATH')) {
     <?php if ($justUpdated) : ?>
         <div class="notice notice-success is-dismissible">
             <p><?php esc_html_e('Settings saved.', 'network-media-offload'); ?></p>
+        </div>
+    <?php endif; ?>
+
+    <?php if ($backupCheckError !== null) : ?>
+        <div class="notice notice-error">
+            <p>
+                <?php echo esc_html($backupCheckError); ?>
+                <?php esc_html_e('Backups will fail until this is fixed. Nothing is removed from the live bucket in the meantime.', 'network-media-offload'); ?>
+            </p>
         </div>
     <?php endif; ?>
 
@@ -199,7 +209,7 @@ if (! defined('ABSPATH')) {
                 <td>
                     <input type="text" id="nmo-backup-bucket" name="backup_bucket_name" class="regular-text"
                         value="<?php echo esc_attr($settings->backupBucketName); ?>">
-                    <p class="description"><?php esc_html_e('A separate, empty DigitalOcean Space in the same region, used only for backups. Leave blank to turn backup off. Files from every site are kept in this one bucket, in a folder per source bucket.', 'network-media-offload'); ?></p>
+                    <p class="description"><?php esc_html_e('A separate, empty DigitalOcean Space used only for backups. It must be in the same region as your other buckets: DigitalOcean can only copy files between buckets in one region. Leave blank to turn backup off. Files from every site are kept in this one bucket, in a folder per source bucket. Test Connection checks it too.', 'network-media-offload'); ?></p>
                 </td>
             </tr>
             <tr>

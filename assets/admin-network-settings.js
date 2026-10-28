@@ -148,6 +148,7 @@
             bucketMode = bucketMode ? bucketMode.value : 'shared';
 
             var sharedBucket = document.getElementById('nmo-shared-bucket');
+            var backupBucket = document.getElementById('nmo-backup-bucket');
 
             var fields = {
                 region: document.getElementById('nmo-region').value,
@@ -155,6 +156,7 @@
                 secret_key: secretKey,
                 bucket_mode: bucketMode,
                 shared_bucket_name: sharedBucket ? sharedBucket.value : '',
+                backup_bucket_name: backupBucket ? backupBucket.value.trim() : '',
             };
 
             document.querySelectorAll('.nmo-dedicated-table input').forEach(function (input) {

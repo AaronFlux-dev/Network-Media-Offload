@@ -198,6 +198,41 @@ try {
     [$page, , $localized] = $loadPage();
     $check(str_contains($page['body'], 'id="nmo-backup-now"'), '"Back up now" shown with no schedule');
     $check(str_contains($page['body'], 'nothing to restore yet'), 'restore section says there is nothing to restore before any backup');
+    $check(! str_contains($page['body'], 'Backups will fail until this is fixed'), 'no backup-bucket error after saving a reachable backup bucket');
+
+    WP_CLI::log('1b. Backup bucket checks: Test Connection and save');
+    // Same 404 NoSuchBucket DigitalOcean returns for a bucket in another
+    // region (confirmed live), without needing a second-region bucket.
+    $missingBucket = 'nmo-no-such-bucket-' . strtolower(wp_generate_password(8, false));
+    $testFields = static fn (string $backup) => [
+        'region' => $real->region,
+        'bucket_mode' => $real->bucketMode,
+        'shared_bucket_name' => $real->sharedBucketName,
+        "dedicated_bucket[{$blogId}]" => $siteSettings->dedicatedBucketName,
+        'backup_bucket_name' => $backup,
+    ];
+
+    [, $good] = $ajax('network_media_offload_test_connection', $localized['testNonce'], $testFields($backupBucket));
+    $check(($good['success'] ?? false) && str_contains($good['data']['message'], 'backup bucket'), 'Test Connection confirms a reachable backup bucket');
+
+    [, $live] = $ajax('network_media_offload_test_connection', $localized['testNonce'], $testFields($sourceBucket));
+    $check(($live['success'] ?? true) === false && str_contains($live['data']['message'], 'also used for live files'), 'Test Connection refuses a live bucket as the backup bucket');
+
+    [, $missing] = $ajax('network_media_offload_test_connection', $localized['testNonce'], $testFields($missingBucket));
+    $check(($missing['success'] ?? true) === false && str_contains($missing['data']['message'], 'same region'), 'Test Connection explains an unreachable backup bucket, including the same-region rule');
+
+    [, $none] = $ajax('network_media_offload_test_connection', $localized['testNonce'], $testFields(''));
+    $check(($none['success'] ?? false) && ! str_contains($none['data']['message'], 'backup'), 'Test Connection with backup off checks only the live buckets');
+
+    $saveForm($saveNonce, ['backup_bucket_name' => $missingBucket, 'backup_retention_days' => '7', 'backup_scheduled_hour' => '']);
+    $check($settingsRepo->get()->backupBucketName === $missingBucket, 'settings still save when the backup bucket is unreachable');
+    [$page] = $loadPage();
+    $check(str_contains($page['body'], 'Backups will fail until this is fixed'), 'saving an unreachable backup bucket shows an error');
+    [$page] = $loadPage();
+    $check(! str_contains($page['body'], 'Backups will fail until this is fixed'), 'that error is shown once, not on every visit');
+
+    $saveForm($saveNonce, ['backup_bucket_name' => $backupBucket, 'backup_retention_days' => '7', 'backup_scheduled_hour' => '']);
+    [$page, , $localized] = $loadPage();
 
     WP_CLI::log('2. Guards on the AJAX entry points');
     [$code, $json] = $ajax('network_media_offload_start_backup', 'not-a-nonce');
@@ -219,6 +254,15 @@ try {
     $check($run !== null && $run['done'] && $run['mirrored'] >= 1, 'backup run finished and copied the new upload');
     $runRow = $run !== null ? $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . Tables::backupRuns() . ' WHERE id = %d', $run['run_id']), ARRAY_A) : null;
     $check(($runRow['name'] ?? '') === 'Entry point test' && ($runRow['note'] ?? '') === 'before second upload', 'run name and note saved');
+
+    // This site already has verified records pointing at buckets that no
+    // longer exist, so this run has real failed copies to report.
+    if ((int) ($runRow['files_failed'] ?? 0) > 0) {
+        [$page] = $loadPage();
+        $check(str_contains($page['body'], 'could not copy ' . $runRow['files_failed'] . ' file(s)'), 'warning shows the last backup\'s failed copies');
+    } else {
+        WP_CLI::log('  SKIP  failed-copies warning: this run had no failed copies');
+    }
 
     sleep(2);
     $second = $importImage('nmo-entry-second');

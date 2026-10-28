@@ -75,12 +75,36 @@ final class QueueHealthNotice
     {
         $settings = $this->networkSettings->get();
 
-        if (! $settings->hasBackup() || $settings->backupScheduledHour === null) {
+        if (! $settings->hasBackup()) {
+            return;
+        }
+
+        $latest = $this->backupRuns->latestFinished();
+
+        // A backup that finishes but copies nothing (wrong bucket name, a
+        // bucket in another region, a missing permission) would
+        // otherwise look exactly like a working one.
+        if ($latest !== null && $latest->filesFailed > 0) {
+            printf(
+                '<div class="notice notice-warning"><p>%s</p></div>',
+                esc_html(sprintf(
+                    /* translators: 1: date and time, 2: number of files */
+                    __(
+                        'Network Media Offload: the last backup (finished %1$s) could not copy %2$d file(s). They are still safe in the live bucket and will be retried on the next backup. If this keeps happening, use Test Connection on the network settings screen to check the backup bucket.',
+                        'network-media-offload'
+                    ),
+                    (string) $latest->completedAt,
+                    $latest->filesFailed
+                ))
+            );
+        }
+
+        if ($settings->backupScheduledHour === null) {
             return;
         }
 
         $overdue = self::isBackupOverdue(
-            $this->backupRuns->latestCompletedAt(),
+            $latest?->completedAt,
             $settings->updatedAt,
             current_time('mysql'),
             self::BACKUP_OVERDUE_HOURS

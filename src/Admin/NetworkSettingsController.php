@@ -163,6 +163,7 @@ final class NetworkSettingsController
             'restorableRuns' => $this->backupRestoreService->restorableRuns(),
             'restorableBuckets' => $this->backupRestoreService->restorableBuckets(),
             'justUpdated' => isset($_GET['updated']),
+            'backupCheckError' => $this->takeBackupCheckError(),
         ];
 
         extract($view, EXTR_SKIP);
@@ -220,6 +221,17 @@ final class NetworkSettingsController
 
         $this->saveDedicatedBuckets();
 
+        // Checked after saving (so it sees the new region, credentials,
+        // and buckets together), never instead of saving: an unreachable
+        // backup bucket puts no file at risk — nothing leaves the live
+        // bucket without a confirmed backup copy — but it must not go
+        // unnoticed. Shown once, on the page this redirects to.
+        $backupCheck = $this->testConnectionService->checkSavedBackupBucket();
+
+        if ($backupCheck !== null && ! $backupCheck->success) {
+            set_site_transient(self::backupCheckTransientKey(), $backupCheck->message, MINUTE_IN_SECONDS * 5);
+        }
+
         // A top-level menu page (registerMenu() below) is served
         // through network/admin.php, not network/settings.php — this
         // has to match wherever the menu actually is, or the redirect
@@ -241,7 +253,8 @@ final class NetworkSettingsController
             secretKey: sanitize_text_field(wp_unslash($_POST['secret_key'] ?? '')),
             bucketMode: ($_POST['bucket_mode'] ?? null) === 'dedicated' ? 'dedicated' : 'shared',
             sharedBucketName: sanitize_text_field(wp_unslash($_POST['shared_bucket_name'] ?? '')),
-            dedicatedBucketNames: $this->dedicatedBucketNamesFromPost()
+            dedicatedBucketNames: $this->dedicatedBucketNamesFromPost(),
+            backupBucketName: sanitize_text_field(wp_unslash($_POST['backup_bucket_name'] ?? ''))
         );
 
         if ($result->success) {
@@ -291,6 +304,19 @@ final class NetworkSettingsController
     private function requireQueueDrainAjaxCapability(): void
     {
         AjaxGuard::requireCapability('manage_network_options', self::QUEUE_DRAIN_NONCE_ACTION);
+    }
+
+    private static function backupCheckTransientKey(): string
+    {
+        return 'network_media_offload_backup_check_' . get_current_user_id();
+    }
+
+    private function takeBackupCheckError(): ?string
+    {
+        $message = get_site_transient(self::backupCheckTransientKey());
+        delete_site_transient(self::backupCheckTransientKey());
+
+        return is_string($message) && $message !== '' ? $message : null;
     }
 
     /**

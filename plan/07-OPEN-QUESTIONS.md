@@ -2173,3 +2173,29 @@ and silently truncated `completed_with_errors`; widened in DB version
 same features through `network/edit.php` and `admin-ajax.php` as a
 logged-in super admin, from a real upload pushed by "Process queue
 now" through a restore, plus the nonce/login/wrong-bucket guards.
+
+**The backup bucket must be in the same region — tested, not assumed.**
+Asked directly: what if the backup bucket is in another region? Tested
+live with a throwaway `sfo3` bucket against `nyc3`: `CopyObject` into
+the other region was refused with `404 NoSuchBucket` whether sent
+through the destination's endpoint or the source's, while the same-
+region control copy succeeded with the MD5 ETag intact. This matches
+DigitalOcean's own docs, which only describe cross-region transfer as
+download-and-reupload (e.g. rclone). Cross-region backup would mean
+routing every file through the WordPress server; not built, and only
+worth revisiting if protection against a whole-region outage is wanted.
+
+What the test exposed was a quiet failure mode. A backup bucket that
+can't be reached (another region, a typo, a missing permission) is
+safe, since nothing leaves the live bucket without a confirmed copy,
+but every run still "finished," so it looked like a working backup.
+Closed in three places, all reusing existing pieces:
+- **Test Connection** also checks the backup bucket when one is entered
+  (`TestConnectionService::checkBackupBucket()`), including refusing a
+  live bucket as the backup bucket.
+- **Saving** runs the same check against the saved settings and shows a
+  one-time error on the redirected page. The save itself still goes
+  through: a passing network error shouldn't block a save, and an
+  unreachable backup bucket puts no file at risk.
+- **The health notice** also warns when the latest finished backup had
+  failed copies, with or without a schedule.

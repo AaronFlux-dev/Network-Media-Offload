@@ -22,7 +22,12 @@ logged and when.
   bucket only and must be run before restoring the site's own database
   backup for the same point.
 - Phase 7: the queue health notice also warns when a daily backup
-  schedule is set but no backup has finished in over 26 hours.
+  schedule is set but no backup has finished in over 26 hours, and when
+  the last backup couldn't copy some files.
+- Phase 7: Test Connection also checks the backup bucket, and saving
+  settings warns right away if the backup bucket can't be reached or is
+  one of the live buckets. The backup bucket must be in the same region
+  as the live buckets, since DigitalOcean can't copy between regions.
 - Phase 7 schema (database version 1.9.1, applied automatically): new
   `network_media_backup_runs` table; backup settings columns; per-file
   `backed_up_at` and `archived_at`.

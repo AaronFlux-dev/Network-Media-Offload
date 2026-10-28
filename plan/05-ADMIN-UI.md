@@ -80,6 +80,11 @@ competing for attention inside Settings' own submenu list)
   `plan/07-OPEN-QUESTIONS.md` #53.
   The name and note fields sit next to the button (both optional), and
   the popup's Stop only stops watching: cron finishes the run.
+  The backup bucket must be in the same region as the live buckets
+  (DigitalOcean only copies between buckets in one region); its help
+  text says so, **Test Connection** checks it when one is entered, and
+  saving shows a one-time error if it can't be reached or is one of the
+  live buckets (the save still goes through).
   Settings fields: the backup bucket name (blank turns backup off), a
   retention period in days (minimum 1), and a "Run a backup every day
   at" dropdown of hours in the network's timezone, with "No schedule"
@@ -335,5 +340,7 @@ Phase 7 adds a second check to the same notice class, same audience:
 when a daily backup schedule is set and no backup has finished in the
 last 26 hours (measured from the last finished run, or from when the
 settings were last saved if there has never been one), it says so and
-points at the same server-level cron fix. See
+points at the same server-level cron fix. With or without a schedule,
+it also warns when the latest finished backup had failed copies,
+pointing at Test Connection. See
 `plan/07-OPEN-QUESTIONS.md` #53.

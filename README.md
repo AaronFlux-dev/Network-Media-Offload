@@ -280,10 +280,13 @@ Your host's server backup covers this server's disk and database, not
 the bucket. The **Backup** section of the network settings screen
 closes that gap.
 
-- **Setup**: create a separate, empty DigitalOcean Space in the same
-  region, used only for backups, and enter its name. Set how many days
-  to keep archived files (default 30), and optionally an hour for a
-  daily backup. Leaving the bucket name blank keeps backup off.
+- **Setup**: create a separate, empty DigitalOcean Space used only for
+  backups, and enter its name. It **must be in the same region** as
+  your other buckets: DigitalOcean can only copy files between buckets
+  in one region. **Test Connection** checks it, and saving warns if it
+  can't be reached. Set how many days to keep archived files (default
+  30), and optionally an hour for a daily backup. Leaving the bucket
+  name blank keeps backup off.
 - **What a backup does**: copies every newly offloaded file into the
   backup bucket, and archives any file that was replaced (an edited
   image's previous version) or deleted (with "also delete from the
@@ -295,7 +298,7 @@ closes that gap.
   DigitalOcean's side, never through this server.
 - **When it runs**: daily at the chosen hour, through WordPress's
   background tasks (a notice appears if no backup has finished in over
-  a day). With no hour set, a **Back up now** button appears instead,
+  a day, or if the last backup couldn't copy some files). With no hour set, a **Back up now** button appears instead,
   with an optional name and note. Closing its progress window doesn't
   stop the backup.
 - **Restore from backup**: pick one bucket and any finished backup

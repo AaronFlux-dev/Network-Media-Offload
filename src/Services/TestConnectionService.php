@@ -41,7 +41,8 @@ final class TestConnectionService
         ?string $secretKey = null,
         ?string $bucketMode = null,
         ?string $sharedBucketName = null,
-        ?array $dedicatedBucketNames = null
+        ?array $dedicatedBucketNames = null,
+        ?string $backupBucketName = null
     ): ConnectionTestResult {
         $stored = $this->networkSettings->get();
 
@@ -50,6 +51,99 @@ final class TestConnectionService
         $secretKey = $this->coalesce($secretKey, $stored->secretKey);
         $bucketMode = $bucketMode === 'dedicated' ? 'dedicated' : ($bucketMode === 'shared' ? 'shared' : $stored->bucketMode);
         $sharedBucketName = $this->coalesce($sharedBucketName, $stored->sharedBucketName);
+
+        $result = $this->testLiveBuckets($region, $accessKey, $secretKey, $bucketMode, $sharedBucketName, $dedicatedBucketNames);
+
+        // A blank backup field means "backup off", not "use the saved
+        // one", so it's never coalesced with the stored value.
+        if (! $result->success || $backupBucketName === null || $backupBucketName === '') {
+            return $result;
+        }
+
+        $backup = $this->checkBackupBucket(
+            $region,
+            $accessKey,
+            $secretKey,
+            $backupBucketName,
+            $bucketMode === 'dedicated' ? $this->dedicatedBuckets($dedicatedBucketNames) : [$sharedBucketName]
+        );
+
+        return $backup->success
+            ? ConnectionTestResult::success($result->message . ' ' . $backup->message)
+            : ConnectionTestResult::failure($backup->message);
+    }
+
+    /**
+     * The same check against what's saved — run right after the
+     * settings form is saved, so a backup bucket that can't be reached
+     * is reported then, not discovered later as a run of failed copies.
+     */
+    public function checkSavedBackupBucket(): ?ConnectionTestResult
+    {
+        $stored = $this->networkSettings->get();
+
+        if (! $stored->hasBackup()) {
+            return null;
+        }
+
+        return $this->checkBackupBucket(
+            $stored->region,
+            $stored->accessKey,
+            $stored->secretKey,
+            $stored->backupBucketName,
+            $stored->bucketMode === 'dedicated' ? $this->dedicatedBuckets(null) : [$stored->sharedBucketName]
+        );
+    }
+
+    /**
+     * Phase 7's backup bucket has to be reachable with the same
+     * credentials, in the same region — DigitalOcean only copies
+     * server-side between buckets in one region (confirmed against the
+     * real API: a copy into another region's bucket is refused with
+     * NoSuchBucket, whichever endpoint sends it). It also can't be one
+     * of the live buckets. See plan/07-OPEN-QUESTIONS.md #53.
+     *
+     * @param array<int, string> $liveBuckets
+     */
+    private function checkBackupBucket(string $region, string $accessKey, string $secretKey, string $backupBucketName, array $liveBuckets): ConnectionTestResult
+    {
+        if (in_array($backupBucketName, $liveBuckets, true)) {
+            return ConnectionTestResult::failure(sprintf(
+                /* translators: %s: bucket name */
+                __('Backup bucket: "%s" is also used for live files. Backups need their own, separate bucket.', 'network-media-offload'),
+                $backupBucketName
+            ));
+        }
+
+        $result = (new SpacesClient(SpacesEndpoint::forRegion($region), $region, $accessKey, $secretKey, $backupBucketName))->testConnection();
+
+        if ($result->success) {
+            return ConnectionTestResult::success(sprintf(
+                /* translators: %s: bucket name */
+                __('The backup bucket "%s" is reachable too.', 'network-media-offload'),
+                $backupBucketName
+            ));
+        }
+
+        return ConnectionTestResult::failure(sprintf(
+            /* translators: 1: why the bucket couldn't be reached, 2: region code */
+            __('Backup bucket: %1$s It must be in the same region as your other buckets (%2$s), since DigitalOcean can only copy files between buckets in one region.', 'network-media-offload'),
+            $result->message,
+            $region
+        ));
+    }
+
+    /**
+     * @param array<int, string>|null $dedicatedBucketNames
+     */
+    private function testLiveBuckets(
+        string $region,
+        string $accessKey,
+        string $secretKey,
+        string $bucketMode,
+        string $sharedBucketName,
+        ?array $dedicatedBucketNames
+    ): ConnectionTestResult {
 
         if ($accessKey === '' || $secretKey === '') {
             return ConnectionTestResult::failure(
