@@ -29,6 +29,19 @@ final class ObjectKeyGeneratorTest extends TestCase
         );
     }
 
+    public function test_backup_keys_are_namespaced_by_source_bucket(): void
+    {
+        $this->assertSame(
+            'site-bucket/current/uploads/2025/09/Icon-2.svg',
+            ObjectKeyGenerator::backupCurrent('site-bucket', 'uploads/2025/09/Icon-2.svg')
+        );
+        $this->assertSame(
+            'site-bucket/archive/2026-10-28/uploads/2025/09/Icon-2.svg',
+            ObjectKeyGenerator::backupArchive('site-bucket', '2026-10-28 03:15:42', 'uploads/2025/09/Icon-2.svg')
+        );
+        $this->assertSame('site-bucket/archive/', ObjectKeyGenerator::backupArchivePrefix('site-bucket'));
+    }
+
     public function test_relative_path_is_normalized(): void
     {
         $this->assertSame(

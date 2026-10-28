@@ -8,7 +8,6 @@ use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
-use NetworkMediaOffload\Storage\SpacesEndpoint;
 use NetworkMediaOffload\Support\AttachmentFiles;
 use NetworkMediaOffload\Support\BucketFileDownloader;
 use NetworkMediaOffload\Support\GroupFilesByBucket;
@@ -80,13 +79,7 @@ final class PullAttachmentService
                 continue;
             }
 
-            $client = new SpacesClient(
-                SpacesEndpoint::forRegion($networkSettings->region),
-                $networkSettings->region,
-                $networkSettings->accessKey,
-                $networkSettings->secretKey,
-                $bucketName
-            );
+            $client = SpacesClient::forBucket($networkSettings, $bucketName);
 
             foreach ($filesInBucket as $file) {
                 if (! BucketFileDownloader::download($client, $file, $basedir)) {

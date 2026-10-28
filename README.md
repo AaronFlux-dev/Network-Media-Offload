@@ -49,7 +49,10 @@ plugin entirely, directly from the bucket or directly off the server.
 missing derivatives** (all on the per-site screen) now check for and
 repair that drift on demand, and deleting a WordPress attachment with
 "also delete from the bucket" turned on now retries through the real
-queue instead of a single synchronous attempt. The rest of the plan
+queue instead of a single synchronous attempt. A seventh phase adds
+**backup and point-in-time restore** for the bucket itself, so a
+file whose local copy was removed is never down to one copy anywhere.
+The rest of the plan
 lives in [`plan/`](plan/00-OVERVIEW.md); this file only describes what
 actually works right now.
 
@@ -269,6 +272,43 @@ nothing left anywhere) gets its own button afterward instead.
   from the original otherwise. Regenerating recreates every current
   size from the original, not only the missing one(s) — WordPress has
   no built-in way to regenerate just one size.
+
+### Backup and restore
+
+Once retention removes a local file, the bucket holds the only copy.
+Your host's server backup covers this server's disk and database, not
+the bucket. The **Backup** section of the network settings screen
+closes that gap.
+
+- **Setup**: create a separate, empty DigitalOcean Space in the same
+  region, used only for backups, and enter its name. Set how many days
+  to keep archived files (default 30), and optionally an hour for a
+  daily backup. Leaving the bucket name blank keeps backup off.
+- **What a backup does**: copies every newly offloaded file into the
+  backup bucket, and archives any file that was replaced (an edited
+  image's previous version) or deleted (with "also delete from the
+  bucket" on) into a dated folder. Only then is it removed from the
+  live bucket. With backup on, nothing leaves the live bucket without a
+  backup copy, but that removal waits for the next backup rather than
+  happening immediately. Archived files older than the retention
+  period are cleaned up automatically. All copying happens on
+  DigitalOcean's side, never through this server.
+- **When it runs**: daily at the chosen hour, through WordPress's
+  background tasks (a notice appears if no backup has finished in over
+  a day). With no hour set, a **Back up now** button appears instead,
+  with an optional name and note. Closing its progress window doesn't
+  stop the backup.
+- **Restore from backup**: pick one bucket and any finished backup
+  within the retention period. The screen shows how many files will be
+  put back and how many added since will be removed (removed files are
+  archived, not destroyed), then restores the bucket to how it was at
+  that point. Stop really stops a restore; running it again picks up
+  where it left off.
+- **Restoring a whole site to a past point**: this restores the bucket
+  only. Run it **first**, then restore your host's database backup for
+  the same time. This plugin keeps its file history in that database,
+  so restoring the database first leaves the bucket restore nothing to
+  work from.
 
 ### One-off repair scripts
 

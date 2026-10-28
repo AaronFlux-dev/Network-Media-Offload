@@ -70,3 +70,8 @@
 #nmo-test-connection-result.is-error {
     color: #8a1f11;
 }
+
+.nmo-section-intro,
+.nmo-restore-runs {
+    max-width: 900px;
+}

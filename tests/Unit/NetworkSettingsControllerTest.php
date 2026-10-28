@@ -56,13 +56,54 @@ final class NetworkSettingsControllerTest extends TestCase
         ], $this->dedicatedBucketNamesFromPost());
     }
 
+    public function test_blank_backup_hour_means_no_schedule(): void
+    {
+        $_POST['backup_scheduled_hour'] = '';
+
+        $this->assertNull($this->invokePrivate('backupScheduledHourFromPost'));
+    }
+
+    public function test_backup_hour_zero_is_midnight_not_no_schedule(): void
+    {
+        $_POST['backup_scheduled_hour'] = '0';
+
+        $this->assertSame(0, $this->invokePrivate('backupScheduledHourFromPost'));
+    }
+
+    public function test_invalid_backup_hours_mean_no_schedule(): void
+    {
+        foreach (['24', '-1', 'noon', '3.5'] as $value) {
+            $_POST['backup_scheduled_hour'] = $value;
+            $this->assertNull($this->invokePrivate('backupScheduledHourFromPost'), $value);
+        }
+
+        $_POST['backup_scheduled_hour'] = ['3'];
+        $this->assertNull($this->invokePrivate('backupScheduledHourFromPost'));
+    }
+
+    public function test_backup_retention_defaults_to_thirty_and_never_drops_below_one(): void
+    {
+        $this->assertSame(30, $this->invokePrivate('backupRetentionDaysFromPost'));
+
+        $_POST['backup_retention_days'] = '0';
+        $this->assertSame(30, $this->invokePrivate('backupRetentionDaysFromPost'));
+
+        $_POST['backup_retention_days'] = '7';
+        $this->assertSame(7, $this->invokePrivate('backupRetentionDaysFromPost'));
+    }
+
     /**
      * @return array<int, string>|null
      */
     private function dedicatedBucketNamesFromPost(): ?array
     {
+        return $this->invokePrivate('dedicatedBucketNamesFromPost');
+    }
+
+    private function invokePrivate(string $methodName): mixed
+    {
         $controller = (new ReflectionClass(NetworkSettingsController::class))->newInstanceWithoutConstructor();
-        $method = new ReflectionMethod($controller, 'dedicatedBucketNamesFromPost');
+        $method = new ReflectionMethod($controller, $methodName);
         $method->setAccessible(true);
 
         return $method->invoke($controller);

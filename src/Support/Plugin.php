@@ -16,6 +16,7 @@ use NetworkMediaOffload\Persistence\Schema;
 use NetworkMediaOffload\Queue\JobDispatcher;
 use NetworkMediaOffload\Services\AttachmentEditedSubscriber;
 use NetworkMediaOffload\Services\AttachmentUrlResolver;
+use NetworkMediaOffload\Services\BackupSweepService;
 use NetworkMediaOffload\Services\DeleteAttachmentSubscriber;
 use NetworkMediaOffload\Services\NewAttachmentSubscriber;
 use NetworkMediaOffload\Services\SiteDeletedSubscriber;
@@ -27,6 +28,9 @@ if (! defined('ABSPATH')) {
 final class Plugin
 {
     private const CRON_HOOK = 'network_media_offload_dispatch_queue';
+    // Phase 7's backup sweep: its own hook on the same 5-minute schedule,
+    // so a long backup never eats into the queue dispatcher's time.
+    private const BACKUP_CRON_HOOK = 'network_media_offload_backup_sweep';
     private const CRON_SCHEDULE = 'network_media_offload_five_minutes';
 
     private static ?Plugin $instance = null;
@@ -48,6 +52,7 @@ final class Plugin
     public static function onDeactivate(): void
     {
         wp_clear_scheduled_hook(self::CRON_HOOK);
+        wp_clear_scheduled_hook(self::BACKUP_CRON_HOOK);
     }
 
     public function boot(): void
@@ -80,9 +85,12 @@ final class Plugin
 
         add_filter('cron_schedules', [self::class, 'registerCronSchedule']); // phpcs:ignore WordPress.WP.CronInterval
         add_action(self::CRON_HOOK, [self::class, 'dispatchQueue']);
+        add_action(self::BACKUP_CRON_HOOK, [self::class, 'runBackupSweep']);
 
-        if (! wp_next_scheduled(self::CRON_HOOK)) {
-            wp_schedule_event(time(), self::CRON_SCHEDULE, self::CRON_HOOK);
+        foreach ([self::CRON_HOOK, self::BACKUP_CRON_HOOK] as $hook) {
+            if (! wp_next_scheduled($hook)) {
+                wp_schedule_event(time(), self::CRON_SCHEDULE, $hook);
+            }
         }
     }
 
@@ -103,6 +111,11 @@ final class Plugin
     public static function dispatchQueue(): void
     {
         (new JobDispatcher())->dispatch();
+    }
+
+    public static function runBackupSweep(): void
+    {
+        (new BackupSweepService())->runFromCron();
     }
 
     /**

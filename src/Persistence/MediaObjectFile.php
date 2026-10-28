@@ -30,7 +30,10 @@ final class MediaObjectFile
         public readonly ?string $etag,
         public readonly ?string $checksum,
         public readonly string $status,
-        public readonly ?string $verifiedAt = null
+        public readonly ?string $verifiedAt = null,
+        public readonly ?string $backedUpAt = null,
+        public readonly ?string $archivedAt = null,
+        public readonly ?string $createdAt = null
     ) {
     }
 

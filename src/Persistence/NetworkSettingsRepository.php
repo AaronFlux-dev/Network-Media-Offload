@@ -39,6 +39,9 @@ final class NetworkSettingsRepository
             sharedDeliveryDomain: $row['shared_delivery_domain'] !== null ? (string) $row['shared_delivery_domain'] : null,
             deleteRemoteOnAttachmentDelete: (bool) $row['delete_remote_on_attachment_delete'],
             removeDataOnUninstall: (bool) $row['remove_data_on_uninstall'],
+            backupBucketName: (string) $row['backup_bucket_name'],
+            backupRetentionDays: (int) $row['backup_retention_days'],
+            backupScheduledHour: $row['backup_scheduled_hour'] !== null ? (int) $row['backup_scheduled_hour'] : null,
             updatedAt: $row['updated_at'] !== null ? (string) $row['updated_at'] : null
         );
     }
@@ -56,7 +59,10 @@ final class NetworkSettingsRepository
         string $sharedBucketName,
         ?string $sharedDeliveryDomain,
         bool $deleteRemoteOnAttachmentDelete,
-        bool $removeDataOnUninstall
+        bool $removeDataOnUninstall,
+        string $backupBucketName,
+        int $backupRetentionDays,
+        ?int $backupScheduledHour
     ): void {
         $current = $this->get();
 
@@ -71,10 +77,13 @@ final class NetworkSettingsRepository
             'shared_delivery_domain' => $sharedDeliveryDomain,
             'delete_remote_on_attachment_delete' => $deleteRemoteOnAttachmentDelete ? 1 : 0,
             'remove_data_on_uninstall' => $removeDataOnUninstall ? 1 : 0,
+            'backup_bucket_name' => $backupBucketName,
+            'backup_retention_days' => $backupRetentionDays,
+            'backup_scheduled_hour' => $backupScheduledHour,
             'updated_at' => current_time('mysql'),
         ];
 
-        $formats = ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s'];
+        $formats = ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%s'];
 
         // `singleton` is always `1`, backed by a real `UNIQUE KEY`
         // (added in DB version 1.7.0), so a concurrent second save()

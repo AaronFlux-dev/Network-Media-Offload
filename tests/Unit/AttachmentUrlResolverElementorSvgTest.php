@@ -169,6 +169,9 @@ namespace NetworkMediaOffload\Tests\Unit {
                             'shared_delivery_domain' => null,
                             'delete_remote_on_attachment_delete' => 0,
                             'remove_data_on_uninstall' => 0,
+                            'backup_bucket_name' => '',
+                            'backup_retention_days' => 30,
+                            'backup_scheduled_hour' => null,
                             'updated_at' => null,
                         ];
                     }

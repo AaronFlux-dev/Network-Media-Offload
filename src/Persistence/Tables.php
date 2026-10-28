@@ -42,6 +42,11 @@ final class Tables
         return self::prefix() . 'network_media_jobs';
     }
 
+    public static function backupRuns(): string
+    {
+        return self::prefix() . 'network_media_backup_runs';
+    }
+
     private static function prefix(): string
     {
         global $wpdb;

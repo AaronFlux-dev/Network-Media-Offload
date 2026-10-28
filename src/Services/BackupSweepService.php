@@ -1,0 +1,248 @@
+<?php
+
+declare(strict_types=1);
+
+namespace NetworkMediaOffload\Services;
+
+use NetworkMediaOffload\Persistence\BackupRun;
+use NetworkMediaOffload\Persistence\BackupRunRepository;
+use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
+use NetworkMediaOffload\Persistence\NetworkSettings;
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Storage\SpacesClient;
+use NetworkMediaOffload\Support\ObjectKeyGenerator;
+
+if (! defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * Phase 7's backup sweep: one trigger (the scheduled hour, or "Back up
+ * now") for everything. Each tick archives-then-deletes `obsolete` files
+ * first, then mirrors verified files that have no backup yet, and once
+ * neither is left, prunes expired archive folders and closes the run.
+ * Same start/tick/stop shape as `QueueDrainService`: no job rows, no
+ * admin-selected list, just the same queries run until nothing matches.
+ * See plan/04-UPLOAD-AND-QUEUE-FLOW.md §8 and plan/07-OPEN-QUESTIONS.md
+ * #53.
+ *
+ * The run lives in `network_media_backup_runs`, not in the popup, so
+ * "Stop" only stops watching — the cron hook keeps working any run that
+ * is still active until it finishes, whoever started it.
+ */
+final class BackupSweepService
+{
+    private const BATCH_SIZE = 25;
+    private const CRON_TIME_BUDGET_SECONDS = 20;
+    private const CURSOR_TRANSIENT_PREFIX = 'network_media_offload_backup_cursor_';
+
+    public function __construct(
+        private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
+        private readonly BackupRunRepository $runs = new BackupRunRepository(),
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository(),
+        private readonly BackupFileCopier $copier = new BackupFileCopier()
+    ) {
+    }
+
+    /**
+     * Starts a manual run, or re-attaches to one already in progress
+     * rather than starting a second.
+     *
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool}|string
+     *     progress, or a plain-language reason nothing could start
+     */
+    public function start(string $name, ?string $note): array|string
+    {
+        $settings = $this->networkSettings->get();
+
+        if (! $settings->hasBackup() || ! $settings->hasCredentials()) {
+            return __('Enter a backup bucket name and save your settings first.', 'network-media-offload');
+        }
+
+        $this->runs->start('manual', $name !== '' ? $name : __('Manual backup', 'network-media-offload'), $note);
+
+        return $this->tick() ?? __('The backup could not be started. Try again.', 'network-media-offload');
+    }
+
+    /**
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool}|null
+     *     null when no run is in progress
+     */
+    public function tick(): ?array
+    {
+        $run = $this->runs->findActive();
+
+        if ($run === null) {
+            return null;
+        }
+
+        $settings = $this->networkSettings->get();
+
+        if (! $settings->hasBackup() || ! $settings->hasCredentials()) {
+            // Backup was turned off mid-run — nothing left this run can
+            // do, so close it rather than leave it active forever.
+            $this->finish($run);
+
+            return $this->progress($run->id, true);
+        }
+
+        $cursorKey = self::CURSOR_TRANSIENT_PREFIX . $run->id;
+        $cursor = get_site_transient($cursorKey);
+        $cursor = is_array($cursor) ? $cursor : ['archive' => 0, 'mirror' => 0];
+        $mirrored = $archived = $failed = 0;
+
+        $files = $this->objectFiles->findObsoleteForBackup($settings->backupBucketName, $cursor['archive'], self::BATCH_SIZE);
+
+        if ($files !== []) {
+            foreach ($files as $file) {
+                $this->copier->archive($settings, $file) ? $archived++ : $failed++;
+                $cursor['archive'] = $file->id;
+            }
+        } else {
+            $files = $this->objectFiles->findUnmirroredForBackup($settings->backupBucketName, $cursor['mirror'], self::BATCH_SIZE);
+
+            foreach ($files as $file) {
+                $this->copier->mirror($settings, $file) ? $mirrored++ : $failed++;
+                $cursor['mirror'] = $file->id;
+            }
+        }
+
+        $this->runs->addCounts($run->id, $mirrored, $archived, $failed);
+
+        if ($files === []) {
+            $this->pruneExpiredArchives($settings);
+            $this->finish($run);
+
+            return $this->progress($run->id, true);
+        }
+
+        set_site_transient($cursorKey, $cursor, DAY_IN_SECONDS);
+
+        return $this->progress($run->id, false);
+    }
+
+    /**
+     * Stops watching only. The run stays active and the cron hook
+     * finishes it — same promise as "Process queue now"'s Stop.
+     *
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool}
+     */
+    public function stop(): array
+    {
+        $run = $this->runs->findActive();
+
+        return $run === null
+            ? ['run_id' => 0, 'mirrored' => 0, 'archived' => 0, 'failed' => 0, 'done' => true]
+            : $this->progress($run->id, true);
+    }
+
+    /**
+     * Runs on the plugin's existing 5-minute cron schedule: continues
+     * whatever run is active (manual or scheduled), or starts today's
+     * scheduled run once its hour has passed. Bounded by a time budget
+     * so a first sweep over a large library spreads across cron visits
+     * instead of one request running until PHP kills it.
+     */
+    public function runFromCron(): void
+    {
+        $settings = $this->networkSettings->get();
+
+        if (! $settings->hasBackup() || ! $settings->hasCredentials() || BackupRestoreService::isInProgress()) {
+            return;
+        }
+
+        if ($this->runs->findActive() === null) {
+            $due = self::isScheduleDue(
+                $settings->backupScheduledHour,
+                (int) current_time('G'),
+                $this->runs->hasScheduledRunOn(current_time('Y-m-d'))
+            );
+
+            if (! $due) {
+                return;
+            }
+
+            $this->runs->start('scheduled', __('Scheduled backup', 'network-media-offload'), null);
+        }
+
+        $deadline = microtime(true) + self::CRON_TIME_BUDGET_SECONDS;
+
+        do {
+            $progress = $this->tick();
+        } while ($progress !== null && ! $progress['done'] && microtime(true) < $deadline);
+    }
+
+    public static function isScheduleDue(?int $scheduledHour, int $currentHour, bool $alreadyRanToday): bool
+    {
+        return $scheduledHour !== null && $currentHour >= $scheduledHour && ! $alreadyRanToday;
+    }
+
+    /**
+     * The oldest point still fully covered by archive copies: archive
+     * folders dated before this are pruned, and runs finished before it
+     * aren't offered for restore. One definition for both, so the
+     * restore screen can never offer a point whose files were pruned.
+     */
+    public static function retentionStart(string $today, int $retentionDays): string
+    {
+        return date('Y-m-d', strtotime($today . ' -' . max(1, $retentionDays) . ' days'));
+    }
+
+    /**
+     * Only real `Y-m-d` folder names are ever considered — anything else
+     * someone put under `archive/` is never deleted by this plugin.
+     */
+    public static function isExpiredArchiveFolder(string $folder, string $retentionStart): bool
+    {
+        return preg_match('/^\d{4}-\d{2}-\d{2}$/', $folder) === 1 && $folder < $retentionStart;
+    }
+
+    /**
+     * Listing-based on purpose, not driven from this plugin's own rows:
+     * after a site database restore, those rows no longer know about
+     * archives made after the restored date, but the dated folders are
+     * still there and still need to expire.
+     */
+    private function pruneExpiredArchives(NetworkSettings $settings): void
+    {
+        $retentionStart = self::retentionStart(current_time('Y-m-d'), $settings->backupRetentionDays);
+        $backup = SpacesClient::forBucket($settings, $settings->backupBucketName);
+
+        try {
+            foreach ($backup->listFolders('') as $sourceBucket) {
+                $prefix = ObjectKeyGenerator::backupArchivePrefix($sourceBucket);
+
+                foreach ($backup->listFolders($prefix) as $folder) {
+                    if (self::isExpiredArchiveFolder($folder, $retentionStart)) {
+                        $backup->deletePrefix($prefix . $folder . '/');
+                    }
+                }
+            }
+        } catch (\Throwable $exception) {
+            // Retried by the next run; nothing is lost by pruning late.
+            error_log('[network-media-offload] Backup archive pruning failed: ' . $exception->getMessage());
+        }
+    }
+
+    private function finish(BackupRun $run): void
+    {
+        $this->runs->complete($run->id);
+        delete_site_transient(self::CURSOR_TRANSIENT_PREFIX . $run->id);
+    }
+
+    /**
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool}
+     */
+    private function progress(int $runId, bool $done): array
+    {
+        $run = $this->runs->find($runId);
+
+        return [
+            'run_id' => $runId,
+            'mirrored' => $run?->filesMirrored ?? 0,
+            'archived' => $run?->filesArchived ?? 0,
+            'failed' => $run?->filesFailed ?? 0,
+            'done' => $done,
+        ];
+    }
+}

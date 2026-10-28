@@ -17,7 +17,10 @@ if (! defined('ABSPATH')) {
  */
 final class Schema
 {
-    public const DB_VERSION = '1.8.0';
+    // 1.9.1: network_media_backup_runs.status widened to VARCHAR(30) —
+    // 'completed_with_errors' (21 characters) was being silently
+    // truncated, found by tests/Integration/backup-restore-e2e.php.
+    public const DB_VERSION = '1.9.1';
     // Public: uninstall.php needs this to clean up the option when the
     // network admin has opted in to removing all plugin data.
     public const DB_VERSION_OPTION = 'network_media_offload_db_version';
@@ -37,6 +40,7 @@ final class Schema
         dbDelta(self::objectsSql($charset_collate));
         dbDelta(self::objectFilesSql($charset_collate));
         dbDelta(self::jobsSql($charset_collate));
+        dbDelta(self::backupRunsSql($charset_collate));
 
         self::backfillBucketNamesForExistingFiles();
         self::migrateCredentialsFromSodiumToOpenssl();
@@ -342,6 +346,9 @@ final class Schema
             shared_delivery_domain VARCHAR(255) NULL,
             delete_remote_on_attachment_delete TINYINT(1) NOT NULL DEFAULT 0,
             remove_data_on_uninstall TINYINT(1) NOT NULL DEFAULT 0,
+            backup_bucket_name VARCHAR(255) NOT NULL DEFAULT '',
+            backup_retention_days INT UNSIGNED NOT NULL DEFAULT 30,
+            backup_scheduled_hour TINYINT UNSIGNED NULL,
             updated_at DATETIME NULL,
             PRIMARY KEY  (id),
             UNIQUE KEY singleton (singleton)
@@ -408,10 +415,42 @@ final class Schema
             checksum VARCHAR(255) NULL,
             status VARCHAR(20) NOT NULL DEFAULT 'pending',
             verified_at DATETIME NULL,
+            backed_up_at DATETIME NULL,
+            archived_at DATETIME NULL,
             created_at DATETIME NOT NULL,
             updated_at DATETIME NOT NULL,
             PRIMARY KEY  (id),
-            KEY media_object_id (media_object_id)
+            KEY media_object_id (media_object_id),
+            KEY status (status)
+        ) {$charset_collate};";
+    }
+
+    /**
+     * One row per backup sweep (Phase 7). `active` is 1 while a run is
+     * in progress and NULL once it finishes — its UNIQUE KEY is what
+     * enforces "at most one run at a time" at the database level, since
+     * MySQL allows any number of NULLs in a unique column. See
+     * plan/07-OPEN-QUESTIONS.md #53.
+     */
+    private static function backupRunsSql(string $charset_collate): string
+    {
+        $table = Tables::backupRuns();
+
+        return "CREATE TABLE {$table} (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            started_at DATETIME NOT NULL,
+            completed_at DATETIME NULL,
+            triggered_by VARCHAR(20) NOT NULL DEFAULT 'manual',
+            name VARCHAR(255) NOT NULL DEFAULT '',
+            note TEXT NULL,
+            files_mirrored INT UNSIGNED NOT NULL DEFAULT 0,
+            files_archived INT UNSIGNED NOT NULL DEFAULT 0,
+            files_failed INT UNSIGNED NOT NULL DEFAULT 0,
+            status VARCHAR(30) NOT NULL DEFAULT 'running',
+            active TINYINT UNSIGNED NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY active (active),
+            KEY started_at (started_at)
         ) {$charset_collate};";
     }
 

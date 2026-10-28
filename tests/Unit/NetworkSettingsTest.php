@@ -19,6 +19,14 @@ final class NetworkSettingsTest extends TestCase
         $this->assertTrue($settings->hasBucketForSite($site));
     }
 
+    public function test_backup_is_on_only_when_a_backup_bucket_is_named(): void
+    {
+        $this->assertFalse((new NetworkSettings())->hasBackup());
+        $this->assertTrue((new NetworkSettings(backupBucketName: 'backup-bucket'))->hasBackup());
+        $this->assertSame(30, (new NetworkSettings())->backupRetentionDays);
+        $this->assertNull((new NetworkSettings())->backupScheduledHour);
+    }
+
     public function test_dedicated_mode_requires_current_site_bucket(): void
     {
         $settings = new NetworkSettings(bucketMode: 'dedicated', sharedBucketName: 'shared-bucket');

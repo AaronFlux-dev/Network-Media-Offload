@@ -8,7 +8,6 @@ use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
-use NetworkMediaOffload\Storage\SpacesEndpoint;
 use NetworkMediaOffload\Support\AttachmentFiles;
 use NetworkMediaOffload\Support\AttachmentRelativePath;
 
@@ -88,13 +87,7 @@ final class AttachmentAuditor
         $localExists = AttachmentFiles::originalExists($attachmentId);
 
         try {
-            $client = new SpacesClient(
-                SpacesEndpoint::forRegion($networkSettings->region),
-                $networkSettings->region,
-                $networkSettings->accessKey,
-                $networkSettings->secretKey,
-                $fileRow->bucketName
-            );
+            $client = SpacesClient::forBucket($networkSettings, $fileRow->bucketName);
             $bucketExists = $client->head($fileRow->objectKey) !== null;
         } catch (\Throwable) {
             // Could not determine the bucket side at all — leave

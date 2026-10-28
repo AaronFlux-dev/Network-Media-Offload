@@ -2102,11 +2102,74 @@ notice, gated the same way, checking whether a run actually completed
 within a reasonable window of today's configured hour — not a new
 mechanism, a second instance of one that already exists.
 
-**Still open, not yet decided:**
-- Whether `CopyObject` works as needed across two buckets in the same
-  DigitalOcean account/region the way it does in AWS S3 — assumed, not
-  yet verified against the real API. First thing to check once
-  implementation starts, before building anything on top of it.
-- Exact admin UI copy and field layout for the new Backup and Restore
-  sections — left for implementation time, same as every other screen
-  in this plugin.
+**Settled during implementation:**
+
+- **The bucket restore must run before the site's database restore.**
+  Found while building the restore queries. This plugin's records (file
+  history, `archived_at`, the runs list) live in the WordPress
+  database. Restore the database to a past point first and those
+  records go back too, so the bucket restore finds nothing to change.
+  Run in the other order, the two line up: the bucket matches the
+  restore point, then the database does. The confirmation dialog and
+  the screen both state the order.
+- **Attachment deletion follows the same rule as a superseded
+  revision.** Confirmed directly: with backup on, anything leaving the
+  live bucket is marked `obsolete` and only deleted once the sweep has
+  archived it. The plan originally only described superseded revisions,
+  which would have let "also delete from the bucket" bypass backup
+  entirely: the exact "bad bulk delete" this phase exists for. Both
+  paths now call `DeleteRemoteFilesService::removeFromLiveBucket()`.
+- **A restore's "remove" half archives before deleting**, through the
+  same `BackupFileCopier::archive()` the sweep uses. A file added since
+  the restore point may have no backup copy yet; deleting it outright
+  would make a restore the one path in this plugin that can lose a file
+  permanently. It also means a later restore to a point after it can
+  bring it back.
+- **The restore point is the run's `completed_at`.** Only runs inside
+  the retention window are offered: every archive copy a restore to run
+  T needs was made after T, so it is still there whenever T is.
+- **Pruning is listing-based, which needs two more `SpacesClient`
+  methods** (`listFolders()`, `deletePrefix()`), not only `copy()`. A
+  row-driven prune would miss archives made after the date a site
+  database was restored to, since the restored rows no longer know about
+  them. Only real `Y-m-d` folders are ever deleted.
+- **Two columns beyond the original design on
+  `network_media_backup_runs`:** `files_failed` (so a run with failed
+  copies reads "completed_with_errors" rather than looking complete),
+  and `active` with a `UNIQUE KEY`, the database-level "one run at a
+  time" guarantee `09-CODING-STANDARDS.md` requires instead of a
+  look-then-insert check.
+- **Termination with failures:** each run pages through rows by id (a
+  cursor in a site transient), so a file whose copy keeps failing is
+  visited once per run and retried by the next, never looped on.
+- **Copies are verified by ETag** against the MD5 recorded at push time,
+  using a single `CopyObject`, not the SDK's `copy()` helper, which
+  switches to multipart copies (different ETag) for large objects.
+- **Known, accepted imprecision:** a file brought back by a restore has
+  its `archived_at` cleared, since that archive copy is no longer its
+  latest history. A later restore to a point between its original
+  archiving and the first restore therefore leaves it in place rather
+  than removing it. That costs one extra file in the bucket, never a
+  missing one.
+- **Found while adding the schedule:** `RepositoryWrites::upsertOnUniqueKey()`
+  wrote a `null` through `$wpdb->prepare()`, which turns it into `0` or
+  `''`. A blank schedule would have been saved as midnight. Nulls are
+  now written as SQL `NULL`; the delivery-domain columns, which had the
+  same issue, behave the same either way since `DeliveryUrl` treats ''
+  and null alike.
+
+**Verified against the real API (2026-10-28).** The open question,
+whether `CopyObject` works between two buckets in the same DigitalOcean
+account and region, is answered yes, with the MD5 ETag preserved.
+`tests/Integration/backup-restore-e2e.php` runs the services against a
+throwaway source and backup bucket on temporary tables: mirror,
+honest no-op repeat, obsolete-until-archived, archive-then-delete,
+restore to an older and a newer run, public reachability without
+credentials after restore, a failing copy that is never deleted and
+never loops, retention pruning, the cron schedule, and backup-off
+behavior. It found one real bug: `backup_runs.status` was `VARCHAR(20)`
+and silently truncated `completed_with_errors`; widened in DB version
+1.9.1. `tests/Integration/backup-admin-entry-points.php` drives the
+same features through `network/edit.php` and `admin-ajax.php` as a
+logged-in super admin, from a real upload pushed by "Process queue
+now" through a restore, plus the nonce/login/wrong-bucket guards.

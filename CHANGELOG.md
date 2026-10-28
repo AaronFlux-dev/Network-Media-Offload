@@ -8,6 +8,24 @@ logged and when.
 ## [Unreleased]
 
 ### Added
+- Phase 7: a network-wide Backup section. Name a separate backup
+  bucket, how many days to keep archived files (default 30), and an
+  optional daily backup hour. Each backup copies new files into the
+  backup bucket, and archives replaced or deleted files before removing
+  them from the live bucket. All copying happens on DigitalOcean's
+  side, never through this server.
+- Phase 7: "Back up now", shown when no daily schedule is set, with an
+  optional name and note for the backup.
+- Phase 7: "Restore from backup" puts one bucket back to how it was when
+  any past backup (within the retention period) finished, after showing
+  exactly how many files will be put back and removed. It restores the
+  bucket only and must be run before restoring the site's own database
+  backup for the same point.
+- Phase 7: the queue health notice also warns when a daily backup
+  schedule is set but no backup has finished in over 26 hours.
+- Phase 7 schema (database version 1.9.1, applied automatically): new
+  `network_media_backup_runs` table; backup settings columns; per-file
+  `backed_up_at` and `archived_at`.
 - Phase 6: a per-site "Audit this site" action checks every offloaded
   attachment's main file against both this server and the bucket.
   Correcting a stale "has a local copy" flag happens silently; an
@@ -27,6 +45,11 @@ logged and when.
   bucket, with its own "Retry delete" action.
 
 ### Changed
+- Phase 7: with a backup bucket configured, files from an edited
+  attachment's previous version, and files of a deleted attachment
+  (with "also delete from the bucket" on), are no longer removed from
+  the live bucket right away. They're removed by the next backup, after
+  being archived. With no backup bucket set, nothing changes.
 - Phase 6: deleting a WordPress attachment with "also delete from the
   bucket" turned on now removes its bucket files through the same
   background job queue every push uses (retrying automatically on
@@ -36,6 +59,12 @@ logged and when.
   views) now has a "Missing" option.
 
 ### Fixed
+- Saving a blank delivery domain now stores "none" instead of an empty
+  value. No visible change; found while making sure a blank backup
+  schedule can't be saved as midnight.
+- "Process queue now": pressing Stop now shows its own explanation
+  ("Stopped watching. Any jobs already processed stay processed")
+  instead of a bare "Stopped."
 - Phase 6: the "Push to bucket" row action, Grid popup button, and
   single edit screen button were still shown for an attachment marked
   "Missing" — clicking any of them always failed harmlessly ("no local

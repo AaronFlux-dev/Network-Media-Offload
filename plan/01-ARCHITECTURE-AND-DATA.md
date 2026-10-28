@@ -49,7 +49,8 @@ in a way nobody notices until it causes a data problem.
 
 ## 3. Database tables
 
-Four tables. Not eight.
+Five tables (four, plus Phase 7's `network_media_backup_runs` in §6).
+Not eight.
 
 ### `network_media_network_settings` (one row, network-wide)
 
@@ -257,7 +258,7 @@ reasoning behind each piece below.
 
 ## 6. Phase 7 additions
 
-One new table, three new columns, no new job type — see
+One new table, five new columns, no new job type — see
 `07-OPEN-QUESTIONS.md` #53 for the full reasoning, including why an
 earlier "immediate job for a superseded file" idea was dropped in favor
 of everything going through one sweep, and why restoring to any past
@@ -272,12 +273,14 @@ point turned out to be no harder than restoring to the most recent one.
   up" check in this plugin. Network-wide, same reasoning as credentials
   and bucket mode in `03-MULTISITE-AND-STORAGE.md` §1.
 - **`network_media_object_files` gains real use of the existing
-  `obsolete` status**, named in this table's status list above but
-  never actually set by any current code path (today's
-  `cleanupSupersededRevisions()` jumps straight from `verified` to
-  `deleted`) — and only when backup is configured at all; with backup
-  off, that method is unchanged. It means "superseded, not yet backed
-  up, not yet safe to delete from the live bucket."
+  `obsolete` status** — and only when backup is configured at all.
+  It means "no longer in use (superseded by an edit, or its attachment
+  was deleted), not yet backed up, not yet safe to delete from the
+  live bucket." Both removal paths go through one method,
+  `DeleteRemoteFilesService::removeFromLiveBucket()`: with backup on it
+  marks files `obsolete`; with backup off it deletes them immediately,
+  exactly as before Phase 7. Also gains a plain `KEY status` index,
+  since the sweep queries by status network-wide.
 - **`network_media_object_files` gains two columns, `backed_up_at` and
   `archived_at`** (both nullable datetime). `backed_up_at` is set the
   moment a verified file's current revision is mirrored into the backup
@@ -301,23 +304,36 @@ point turned out to be no harder than restoring to the most recent one.
 - **New table: `network_media_backup_runs`** — one row per sweep
   execution (scheduled or manual): `id`, `started_at`, `completed_at`,
   `triggered_by` ('scheduled' | 'manual'), `name`, `note` (nullable),
-  `files_mirrored`, `files_archived`, `status`. This is what the
-  restore popup's review table reads — picking a point in time to
+  `files_mirrored`, `files_archived`, `files_failed`, `status`
+  ('running' | 'completed' | 'completed_with_errors'), and `active`.
+  This is what the restore screen reads — picking a point in time to
   restore to needs a real catalog, not a live bucket-folder listing on
   every page load, the same "don't rescan external state to render a
-  screen" reasoning already behind `has_local_copy`.
+  screen" reasoning already behind `has_local_copy`. `files_failed`
+  keeps a run with failed copies from looking complete. `active` is 1
+  while a run is in progress and NULL afterward; its `UNIQUE KEY`
+  enforces "one run at a time" at the database level (MySQL allows any
+  number of NULLs in a unique column), per `09-CODING-STANDARDS.md`.
 - **Restoring to any past run is a query against existing columns, not
   new storage.** `created_at`, `archived_at`, and the `obsolete`/
   `deleted` statuses together already say exactly what was live at any
   past instant per file — see `07-OPEN-QUESTIONS.md` #53 for the two
   queries this reduces to (what to remove, what to bring back).
-- **`Storage\SpacesClient::copy()`** — a new method alongside
-  `put()`/`head()`/`delete()`/`get()`, a server-side `CopyObject` call.
-  The one new piece of infrastructure this phase needs; the bytes move
-  bucket-to-bucket on DigitalOcean's own infrastructure, never through
-  the WordPress server.
+- **`Storage\SpacesClient` gains `copy()`, `listFolders()`, and
+  `deletePrefix()`**, plus a `forBucket()` factory replacing the same
+  five-argument construction previously repeated in six services.
+  `copy()` is a single server-side `CopyObject` (never the SDK's
+  multipart-capable `copy()` helper, which would change the ETag the
+  copy is verified against); the bytes move bucket-to-bucket on
+  DigitalOcean's own infrastructure, never through the WordPress
+  server. The other two exist for retention pruning, below.
 - **Retention pruning of old dated archive folders is not a job either.**
   It has no single media object to attach to — it's bucket-wide
   maintenance against a date-prefixed folder structure, the same
   category as `reclaimStaleLocks()` or `SiteDeletedSubscriber`'s
-  cleanup. The sweep does this pruning directly too, in the same pass.
+  cleanup. The sweep does this pruning directly, at the end of each
+  run, by listing `<source>/archive/` folders in the backup bucket and
+  deleting dated ones older than the retention window. It's listing-
+  based on purpose, not driven from this plugin's rows: after a site
+  database restore, those rows no longer know about archives made after
+  the restored date, but those folders still need to expire.

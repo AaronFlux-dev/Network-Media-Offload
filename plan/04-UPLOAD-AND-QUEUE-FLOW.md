@@ -198,6 +198,10 @@ per-site "Needs attention" section (`05-ADMIN-UI.md` §3) with its own
 **Retry delete** action, alongside ordinary failed pushes — see
 `07-OPEN-QUESTIONS.md` #46.
 
+With a Phase 7 backup bucket configured, that job doesn't delete
+anything itself: it marks the files `obsolete`, and the next backup
+sweep archives them before removing them from the live bucket (§8).
+
 Turning this setting on shows a one-time confirmation explaining
 exactly what it means: "From now on, deleting a media file in
 WordPress will also permanently delete it from the bucket on every
@@ -299,16 +303,18 @@ for why that was dropped in favor of one sweep.
 ### Backup is entirely conditional on being configured
 
 ```text
-A revision is superseded (an edit, a regenerate)
+A file leaves use: its revision is superseded (an edit, a regenerate),
+or its attachment is deleted with "also delete from the bucket" on (§6)
         ↓
 Is a backup bucket configured?
-  NO  → exactly today's behavior: delete the superseded files directly,
+  NO  → exactly today's behavior: delete the files directly,
         mark 'deleted'. Nothing in this section applies.
   YES → mark 'obsolete' instead of deleting; no bucket action yet
 ```
 
-With backup off, this phase changes nothing about existing behavior at
-all.
+Both cases go through the same method,
+`DeleteRemoteFilesService::removeFromLiveBucket()`. With backup off,
+this phase changes nothing about existing behavior at all.
 
 ### The sweep: scheduled, or "Back up now"
 
@@ -317,28 +323,48 @@ Scheduled hour arrives, OR an admin clicks "Back up now"
         ↓
 A network_media_backup_runs row created (status: running)
         ↓
-Repeat in batches, same shape as the queue dispatcher:
-  - Every 'obsolete' file:
+Repeat in batches of 25, same shape as the queue dispatcher:
+  - First, every 'obsolete' file:
       CopyObject → backup-bucket/{source}/archive/{today}/{key}
-      confirmed → set archived_at = now, delete live copy, mark 'deleted'
-  - Every 'verified' file with backed_up_at IS NULL:
+      ETag matches the recorded MD5 → set archived_at = now,
+      delete live copy, mark 'deleted', remove its current/ mirror
+  - Then, every 'verified' file with backed_up_at IS NULL:
       CopyObject → backup-bucket/{source}/current/{key}
-      confirmed → set backed_up_at = now
+      ETag matches → set backed_up_at = now
         ↓
 Nothing left in either category
         ↓
 Prune archive/{date}/ folders older than the configured retention
         ↓
-Mark the backup_runs row completed
+Mark the backup_runs row completed (or completed_with_errors)
 ```
+
+A copy is only trusted once the new object's ETag equals the MD5 this
+plugin recorded when it first verified the file, the same check a push
+uses (Safety Rule 1). A file whose copy fails stays exactly as it was
+and is retried by the next run. Within one run, each category is paged
+by row id, so a failing file is visited once per run instead of being
+retried in an endless loop.
+
+`BackupFileCopier` owns the three per-file operations (mirror, archive,
+bring back); the sweep and the restore both call it, so neither has its
+own copy of how a file moves in or out of the backup bucket.
 
 "Back up now" only appears when no schedule is configured
 (`05-ADMIN-UI.md` §2) — unlike "Process queue now," which is always
 useful alongside cron, a configured schedule here is trusted to be
 sufficient on its own. The sweep itself follows "Process queue now"'s
-shape exactly (`QueueDrainService`'s plain start/tick/stop): no admin-
-selected candidate list, just the same query run repeatedly until
-nothing matches or the admin stops watching.
+shape (`QueueDrainService`'s plain start/tick/stop): no admin-selected
+candidate list, just the same query run repeatedly until nothing
+matches.
+
+Driving it: a second cron hook on the plugin's existing 5-minute
+schedule (`network_media_offload_backup_sweep`) continues whatever run
+is active, manual or scheduled, for up to 20 seconds per visit, and
+starts the day's scheduled run once its hour has passed. That is why
+Stop in the "Back up now" popup only stops watching: the run lives in
+the database, not the popup, and cron finishes it. The scheduled sweep
+holds off while a restore is in progress.
 
 ### Restoring to any past point, for one bucket
 
@@ -350,27 +376,47 @@ was live, so restoring to last month costs the same two queries as
 restoring to yesterday:
 
 ```text
-Admin picks a bucket and a past run (restore point = that run's time)
+Admin picks a bucket and a past run (restore point = that run's completed_at)
         ↓
-Query 1 — remove: object_files rows for this bucket, still live today,
-created_at > restore point (didn't exist yet at that moment)
+Query 1 — remove: rows for this bucket, live now ('verified', or
+'obsolete' and not yet archived), created_at > restore point
+(didn't exist yet at that moment)
         ↓
-Query 2 — bring back: object_files rows now obsolete/deleted,
-created_at <= restore point, but superseded/deleted after it
-(this was the live, correct file at that exact instant)
+Query 2 — bring back: rows for this bucket, 'deleted' with
+archived_at set, created_at <= restore point < archived_at
+(this was in the live bucket at that exact instant)
         ↓
-Confirmation: "This will restore N files to their state as of {date}
-and remove M files added since — this cannot be undone."
+Confirmation with the real counts, and the order rule below
         ↓
-Progress popup: delete each Query 1 file from the live bucket; for each
-Query 2 file, CopyObject its archived bytes (found via its own
-archived_at date) back to its live position
+Progress popup: each Query 1 file goes through the sweep's own
+archive-then-delete step; each Query 2 file is copied from its
+archive/<date of archived_at>/ folder back to its key, public-read,
+ETag checked, row marked 'verified' (archived_at and backed_up_at
+cleared, so the next sweep mirrors it again)
 ```
+
+Details settled while building it (`07-OPEN-QUESTIONS.md` #53):
+
+- **Removing archives first, never deletes outright.** A file "added
+  since" may have no backup copy at all yet, so it's archived before it
+  leaves the live bucket, the same as anything else. A restore never
+  permanently loses a file either.
+- **Removes run before bring-backs**, so a key reused across versions is
+  never deleted right after it returns.
+- **Only runs inside the retention window are offered.** Any archive
+  copy a restore to that run needs was made after it, so it's still
+  there. Runs older than the window aren't shown rather than shown and
+  then only partly restorable.
+- **Stop really stops** (unlike the backup sweep's Stop). Both queries
+  shrink as they're worked, so running the same restore again resumes
+  it, and repeating a finished restore finds nothing to do.
+- A restore won't start while a backup run is active.
 
 This restores the **bucket only**. The matching WordPress/database
 state for that same point comes from the admin's own separate server
-backup restore — this plugin has no way to roll that back in sync, and
-isn't trying to; the two are meant to be paired by whoever's doing the
-restore. See `07-OPEN-QUESTIONS.md` #53 for the reasoning behind this
-mechanism and what's still open (mainly: confirming `CopyObject` works
-as needed across two buckets on the real API).
+backup restore. **The order matters: the bucket restore has to run
+first.** This plugin's own records, including file history,
+`archived_at`, and the backup-runs list, are stored in that same
+WordPress database. Restore the database first and those records go
+back to the restore point too, leaving the bucket restore nothing to
+work from. The confirmation dialog and the screen both say so.

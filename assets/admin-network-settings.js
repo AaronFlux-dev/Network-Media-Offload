@@ -104,6 +104,34 @@
         update();
     }
 
+    /**
+     * One admin-ajax POST, same shape NMOBulkPopup uses internally —
+     * for the one-shot calls on this screen that aren't a popup run.
+     */
+    function post(action, nonce, fields) {
+        var payload = new URLSearchParams(Object.assign({
+            action: action,
+            _ajax_nonce: nonce || '',
+        }, fields || {}));
+
+        return fetch(settings.ajaxUrl, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: payload.toString(),
+        }).then(function (response) {
+            return response.json();
+        });
+    }
+
+    /**
+     * NMOBulkPopup shows `i18n.stopped` when Stop is pressed; each popup
+     * on this screen has its own wording for what stopping means.
+     */
+    function popupI18n(stoppedKey) {
+        return Object.assign({}, settings.i18n, { stopped: settings.i18n[stoppedKey] });
+    }
+
     function initTestConnection() {
         var button = document.getElementById('nmo-test-connection');
         var result = document.getElementById('nmo-test-connection-result');
@@ -121,19 +149,17 @@
 
             var sharedBucket = document.getElementById('nmo-shared-bucket');
 
-            var payload = new URLSearchParams({
-                action: 'network_media_offload_test_connection',
-                _ajax_nonce: settings.testNonce || '',
+            var fields = {
                 region: document.getElementById('nmo-region').value,
                 access_key: accessKey,
                 secret_key: secretKey,
                 bucket_mode: bucketMode,
                 shared_bucket_name: sharedBucket ? sharedBucket.value : '',
-            });
+            };
 
             document.querySelectorAll('.nmo-dedicated-table input').forEach(function (input) {
                 if (input.name.indexOf('dedicated_bucket[') === 0) {
-                    payload.append(input.name, input.value);
+                    fields[input.name] = input.value;
                 }
             });
 
@@ -143,15 +169,7 @@
             result.textContent = '';
             result.className = '';
 
-            fetch(settings.ajaxUrl, {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: payload.toString(),
-            })
-                .then(function (response) {
-                    return response.json();
-                })
+            post('network_media_offload_test_connection', settings.testNonce, fields)
                 .then(function (json) {
                     var message = json.data && json.data.message ? json.data.message : '';
                     result.textContent = message;
@@ -214,7 +232,7 @@
                 startAction: 'network_media_offload_start_queue_drain',
                 tickAction: 'network_media_offload_tick_queue_drain',
                 stopAction: 'network_media_offload_stop_queue_drain',
-                i18n: settings.i18n,
+                i18n: popupI18n('queueDrainStopped'),
                 renderProgress: function (progress) {
                     if (!progress) {
                         return '';
@@ -228,6 +246,122 @@
         });
     }
 
+    /**
+     * "Back up now": same no-review-table popup as "Process queue now".
+     * Only rendered when no daily schedule is set.
+     */
+    function initBackupNow() {
+        var button = document.getElementById('nmo-backup-now');
+
+        if (!button || !window.NMOBulkPopup) {
+            return;
+        }
+
+        button.addEventListener('click', function () {
+            window.NMOBulkPopup.open({
+                title: settings.i18n.backupTitle,
+                ajaxUrl: settings.ajaxUrl,
+                nonce: settings.backupNonce,
+                startAction: 'network_media_offload_start_backup',
+                tickAction: 'network_media_offload_tick_backup',
+                stopAction: 'network_media_offload_stop_backup',
+                extraFields: {
+                    name: document.getElementById('nmo-backup-name').value,
+                    note: document.getElementById('nmo-backup-note').value,
+                },
+                i18n: popupI18n('backupStopped'),
+                renderProgress: function (progress) {
+                    if (!progress) {
+                        return '';
+                    }
+
+                    return settings.i18n.backupProgress
+                        .replace('%1$d', progress.mirrored)
+                        .replace('%2$d', progress.archived)
+                        .replace('%3$d', progress.failed);
+                },
+            });
+        });
+    }
+
+    /**
+     * Restore: the bucket and restore point are picked on the page, the
+     * real counts are fetched for the confirmation, and only then does
+     * the shared progress popup run the restore.
+     */
+    function initRestore() {
+        var button = document.getElementById('nmo-restore-start');
+
+        if (!button || !window.NMOBulkPopup) {
+            return;
+        }
+
+        button.addEventListener('click', function () {
+            var bucket = document.getElementById('nmo-restore-bucket').value;
+            var run = document.querySelector('input[name="nmo_restore_run"]:checked');
+
+            if (!bucket || !run) {
+                window.alert(settings.i18n.restorePickBoth);
+                return;
+            }
+
+            var fields = { bucket: bucket, run_id: run.value };
+
+            button.disabled = true;
+
+            post('network_media_offload_preview_restore', settings.restoreNonce, fields)
+                .then(function (json) {
+                    if (!json.success) {
+                        window.alert((json.data && json.data.message) || settings.i18n.error);
+                        return;
+                    }
+
+                    if (json.data.remove + json.data.restore === 0) {
+                        window.alert(settings.i18n.restoreNothing);
+                        return;
+                    }
+
+                    var question = settings.i18n.restoreConfirm
+                        .replace('%1$s', bucket)
+                        .replace('%2$s', run.getAttribute('data-restore-point'))
+                        .replace('%3$d', json.data.restore)
+                        .replace('%4$d', json.data.remove);
+
+                    if (!window.confirm(question)) {
+                        return;
+                    }
+
+                    window.NMOBulkPopup.open({
+                        title: settings.i18n.restoreTitle,
+                        ajaxUrl: settings.ajaxUrl,
+                        nonce: settings.restoreNonce,
+                        startAction: 'network_media_offload_start_restore',
+                        tickAction: 'network_media_offload_tick_restore',
+                        stopAction: 'network_media_offload_stop_restore',
+                        extraFields: fields,
+                        i18n: popupI18n('restoreStopped'),
+                        renderProgress: function (progress) {
+                            if (!progress) {
+                                return '';
+                            }
+
+                            return settings.i18n.restoreProgress
+                                .replace('%1$d', progress.restored)
+                                .replace('%2$d', progress.removed)
+                                .replace('%3$d', progress.failed)
+                                .replace('%4$d', progress.remaining);
+                        },
+                    });
+                })
+                .catch(function () {
+                    window.alert(settings.i18n.error);
+                })
+                .finally(function () {
+                    button.disabled = false;
+                });
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         initModeToggle();
         initReplaceSecret();
@@ -236,5 +370,7 @@
         initConfirmToggle('nmo-delete-on-delete', 'nmo-delete-on-delete-confirmed', 'confirmDeleteOnDelete');
         initConfirmToggle('nmo-remove-data-on-uninstall', 'nmo-remove-data-on-uninstall-confirmed', 'confirmRemoveDataOnUninstall');
         initQueueDrain();
+        initBackupNow();
+        initRestore();
     });
 })();

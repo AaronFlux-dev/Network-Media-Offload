@@ -1,0 +1,342 @@
+<?php
+
+/**
+ * Phase 7's admin actions driven through WordPress's real entry points
+ * (network/edit.php, admin-ajax.php) over HTTP, with a real logged-in
+ * super admin's cookies and the nonces the real page hands out — not by
+ * calling controller methods directly (plan/09-CODING-STANDARDS.md,
+ * "Testing"). Covers: the settings form, "Back up now", restore preview
+ * and run, and the guards (no nonce, an unbackedup bucket).
+ *
+ *   wp eval-file wp-content/plugins/network-media-offload/tests/Integration/backup-admin-entry-points.php source=<bucket> backup=<bucket>
+ *
+ * `source` must be the bucket site 1 already pushes to, and both buckets
+ * must start empty. Unlike backup-restore-e2e.php this uses the real
+ * tables (the screen reads them), so it snapshots the network settings
+ * row first and puts it back afterward, and removes the attachments,
+ * records, runs, and bucket objects it created, pass or fail.
+ */
+
+use Aws\S3\S3Client;
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
+use NetworkMediaOffload\Persistence\Tables;
+use NetworkMediaOffload\Storage\SpacesEndpoint;
+
+if (! defined('WP_CLI') || ! WP_CLI) {
+    fwrite(STDERR, "Run this through WP-CLI.\n");
+    exit(1);
+}
+
+$options = [];
+
+foreach ((isset($args) && is_array($args)) ? $args : [] as $arg) {
+    [$key, $value] = array_pad(explode('=', ltrim($arg, '-'), 2), 2, '');
+    $options[$key] = $value;
+}
+
+$sourceBucket = $options['source'] ?? '';
+$backupBucket = $options['backup'] ?? '';
+$blogId = 1;
+$settingsRepo = new NetworkSettingsRepository();
+$real = $settingsRepo->get();
+$siteSettings = (new SiteSettingsRepository())->get($blogId);
+
+if ($sourceBucket === '' || $backupBucket === '' || $real->bucketNameForSite($siteSettings) !== $sourceBucket) {
+    WP_CLI::error("Pass source=<the bucket site {$blogId} pushes to> backup=<an empty throwaway bucket>.");
+}
+
+$sdk = new S3Client([
+    'version' => 'latest',
+    'region' => $real->region,
+    'endpoint' => SpacesEndpoint::forRegion($real->region),
+    'credentials' => ['key' => $real->accessKey, 'secret' => $real->secretKey],
+]);
+
+foreach ([$sourceBucket, $backupBucket] as $bucket) {
+    if (($sdk->listObjectsV2(['Bucket' => $bucket, 'MaxKeys' => 1])['KeyCount'] ?? 0) > 0) {
+        WP_CLI::error("Bucket \"{$bucket}\" is not empty.");
+    }
+}
+
+global $wpdb;
+
+$failures = 0;
+$check = static function (bool $condition, string $label) use (&$failures): void {
+    WP_CLI::log(($condition ? '  PASS  ' : '  FAIL  ') . $label);
+    $failures += $condition ? 0 : 1;
+};
+
+$settingsSnapshot = $wpdb->get_row('SELECT * FROM ' . Tables::networkSettings() . ' LIMIT 1', ARRAY_A);
+$attachmentIds = [];
+$tempFiles = [];
+
+// A real super admin session: the same cookies a browser would hold.
+$admin = get_user_by('login', get_super_admins()[0]);
+$expiration = time() + HOUR_IN_SECONDS;
+$sessionToken = WP_Session_Tokens::get_instance($admin->ID)->create($expiration);
+$cookies = [
+    AUTH_COOKIE => wp_generate_auth_cookie($admin->ID, $expiration, 'auth', $sessionToken),
+    LOGGED_IN_COOKIE => wp_generate_auth_cookie($admin->ID, $expiration, 'logged_in', $sessionToken),
+];
+
+$request = static function (string $method, string $url, array $body = []) use ($cookies): array {
+    $response = wp_remote_request($url, [
+        'method' => $method,
+        'body' => $body,
+        'cookies' => $cookies,
+        'redirection' => 0,
+        'timeout' => 120,
+    ]);
+
+    if (is_wp_error($response)) {
+        throw new RuntimeException($response->get_error_message());
+    }
+
+    return [
+        'code' => (int) wp_remote_retrieve_response_code($response),
+        'body' => (string) wp_remote_retrieve_body($response),
+        'location' => (string) wp_remote_retrieve_header($response, 'location'),
+    ];
+};
+
+$settingsUrl = network_admin_url('admin.php?page=network-media-offload');
+$ajaxUrl = admin_url('admin-ajax.php');
+
+$loadPage = static function () use ($request, $settingsUrl): array {
+    $page = $request('GET', $settingsUrl);
+    preg_match('/name="_wpnonce" value="([^"]+)"/', $page['body'], $saveNonce);
+    preg_match('/var networkMediaOffloadSettings = (\{.*?\});/s', $page['body'], $localized);
+
+    return [$page, $saveNonce[1] ?? '', json_decode($localized[1] ?? '{}', true) ?: []];
+};
+
+$ajax = static function (string $action, string $nonce, array $fields = []) use ($request, $ajaxUrl): array {
+    $response = $request('POST', $ajaxUrl, ['action' => $action, '_ajax_nonce' => $nonce] + $fields);
+
+    return [$response['code'], json_decode($response['body'], true)];
+};
+
+$drive = static function (string $kind, string $nonce, array $fields) use ($ajax): ?array {
+    [, $json] = $ajax("network_media_offload_start_{$kind}", $nonce, $fields);
+
+    for ($i = 0; ($json['success'] ?? false) && ! $json['data']['done'] && $i < 100; $i++) {
+        [, $json] = $ajax("network_media_offload_tick_{$kind}", $nonce, $fields);
+    }
+
+    return ($json['success'] ?? false) ? $json['data'] : null;
+};
+
+// Every field the real form posts, from the current settings plus overrides.
+$saveForm = static function (string $nonce, array $overrides) use ($request, $real, $siteSettings, $blogId): array {
+    $fields = [
+        '_wpnonce' => $nonce,
+        'action' => 'network-media-offload',
+        'region' => $real->region,
+        'bucket_mode' => $real->bucketMode,
+        'shared_bucket_name' => $real->sharedBucketName,
+        'shared_delivery_domain' => (string) $real->sharedDeliveryDomain,
+        "dedicated_bucket[{$blogId}]" => $siteSettings->dedicatedBucketName,
+        "dedicated_delivery_domain[{$blogId}]" => (string) $siteSettings->dedicatedDeliveryDomain,
+    ] + $overrides;
+
+    return $request('POST', network_admin_url('edit.php?action=network-media-offload'), $fields);
+};
+
+$importImage = static function (string $name) use ($blogId, &$attachmentIds, &$tempFiles): int {
+    require_once ABSPATH . 'wp-admin/includes/media.php';
+    require_once ABSPATH . 'wp-admin/includes/file.php';
+    require_once ABSPATH . 'wp-admin/includes/image.php';
+
+    $path = get_temp_dir() . $name . '-' . uniqid() . '.png';
+    copy(ABSPATH . 'wp-admin/images/w-logo-blue.png', $path);
+    $tempFiles[] = $path;
+
+    switch_to_blog($blogId);
+
+    try {
+        $id = media_handle_sideload(['name' => basename($path), 'tmp_name' => $path], 0);
+    } finally {
+        restore_current_blog();
+    }
+
+    if (is_wp_error($id)) {
+        throw new RuntimeException($id->get_error_message());
+    }
+
+    $attachmentIds[] = (int) $id;
+
+    return (int) $id;
+};
+
+$objectStatus = static fn (int $attachmentId) => $wpdb->get_var($wpdb->prepare(
+    'SELECT status FROM ' . Tables::objects() . ' WHERE blog_id = %d AND attachment_id = %d',
+    $blogId,
+    $attachmentId
+));
+
+$runIdsBefore = $wpdb->get_col('SELECT id FROM ' . Tables::backupRuns());
+
+try {
+    WP_CLI::log('1. Settings form through network/edit.php');
+    [$page, $saveNonce] = $loadPage();
+    $check($page['code'] === 200 && str_contains($page['body'], 'nmo-backup-bucket'), 'settings page renders the Backup section');
+
+    $saved = $saveForm($saveNonce, ['backup_bucket_name' => $backupBucket, 'backup_retention_days' => '7', 'backup_scheduled_hour' => '0']);
+    $settings = $settingsRepo->get();
+    $check($saved['code'] === 302 && str_contains($saved['location'], 'updated=1'), 'save redirects back with "Settings saved"');
+    $check($settings->backupBucketName === $backupBucket && $settings->backupRetentionDays === 7, 'backup bucket and retention saved');
+    $check($settings->backupScheduledHour === 0, 'hour 0 saved as midnight');
+    $check($settings->hasCredentials() && $settings->region === $real->region, 'credentials and region untouched by the save');
+
+    [$page] = $loadPage();
+    $check(! str_contains($page['body'], 'id="nmo-backup-now"'), '"Back up now" hidden while a schedule is set');
+
+    $saveForm($saveNonce, ['backup_bucket_name' => $backupBucket, 'backup_retention_days' => '7', 'backup_scheduled_hour' => '']);
+    $check($settingsRepo->get()->backupScheduledHour === null, 'blank hour saved as no schedule');
+
+    [$page, , $localized] = $loadPage();
+    $check(str_contains($page['body'], 'id="nmo-backup-now"'), '"Back up now" shown with no schedule');
+    $check(str_contains($page['body'], 'nothing to restore yet'), 'restore section says there is nothing to restore before any backup');
+
+    WP_CLI::log('2. Guards on the AJAX entry points');
+    [$code, $json] = $ajax('network_media_offload_start_backup', 'not-a-nonce');
+    $check($code === 403 || $json === -1 || ($json['success'] ?? null) === false, 'start_backup with a bad nonce is refused');
+    $anonymous = wp_remote_post($ajaxUrl, ['body' => ['action' => 'network_media_offload_start_backup']]);
+    // WordPress answers an action with no logged-out handler with a 400
+    // (body "0" on some versions, empty on others).
+    $check(
+        wp_remote_retrieve_response_code($anonymous) === 400 && $wpdb->get_var('SELECT COUNT(*) FROM ' . Tables::backupRuns() . ' WHERE active = 1') === '0',
+        'start_backup with no login is refused and starts nothing'
+    );
+
+    WP_CLI::log('3. A real upload pushed to the bucket, then "Back up now"');
+    $first = $importImage('nmo-entry-first');
+    $drive('queue_drain', $localized['queueDrainNonce'], []);
+    $check($objectStatus($first) === 'offloaded', 'uploaded image was pushed by "Process queue now"');
+
+    $run = $drive('backup', $localized['backupNonce'], ['name' => 'Entry point test', 'note' => 'before second upload']);
+    $check($run !== null && $run['done'] && $run['mirrored'] >= 1, 'backup run finished and copied the new upload');
+    $runRow = $run !== null ? $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . Tables::backupRuns() . ' WHERE id = %d', $run['run_id']), ARRAY_A) : null;
+    $check(($runRow['name'] ?? '') === 'Entry point test' && ($runRow['note'] ?? '') === 'before second upload', 'run name and note saved');
+
+    sleep(2);
+    $second = $importImage('nmo-entry-second');
+    $drive('queue_drain', $localized['queueDrainNonce'], []);
+    $check($objectStatus($second) === 'offloaded', 'second image pushed');
+    $secondFileIds = array_map('intval', $wpdb->get_col($wpdb->prepare(
+        'SELECT f.id FROM ' . Tables::objectFiles() . ' f JOIN ' . Tables::objects() . " o ON o.id = f.media_object_id
+         WHERE o.blog_id = %d AND o.attachment_id = %d AND f.status = 'verified'",
+        $blogId,
+        $second
+    )));
+
+    WP_CLI::log('4. Restore through the screen: preview, refuse a wrong bucket, run');
+    [$page, , $localized] = $loadPage();
+    $check(str_contains($page['body'], 'value="' . $run['run_id'] . '"'), 'finished run is listed as a restore point');
+    $check(str_contains($page['body'], '<option value="' . $sourceBucket . '"'), 'source bucket offered in the restore dropdown');
+
+    [, $wrong] = $ajax('network_media_offload_preview_restore', $localized['restoreNonce'], ['bucket' => 'gonsd', 'run_id' => $run['run_id']]);
+    $check(($wrong['success'] ?? true) === false, 'a bucket with no backups is refused');
+
+    [, $preview] = $ajax('network_media_offload_preview_restore', $localized['restoreNonce'], ['bucket' => $sourceBucket, 'run_id' => $run['run_id']]);
+    $check(($preview['data']['remove'] ?? null) === count($secondFileIds) && ($preview['data']['restore'] ?? null) === 0, 'preview: remove the second upload\'s files, bring back none');
+
+    $restored = $drive('restore', $localized['restoreNonce'], ['bucket' => $sourceBucket, 'run_id' => $run['run_id']]);
+    $check($restored !== null && $restored['removed'] === count($secondFileIds) && $restored['failed'] === 0, 'restore removed the files added since');
+
+    $exists = static function (string $bucket, string $key) use ($sdk): bool {
+        try {
+            $sdk->headObject(['Bucket' => $bucket, 'Key' => $key]);
+
+            return true;
+        } catch (\Aws\Exception\AwsException) {
+            return false;
+        }
+    };
+    $stillLive = 0;
+    $archived = 0;
+
+    foreach ($secondFileIds as $fileId) {
+        $file = $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . Tables::objectFiles() . ' WHERE id = %d', $fileId), ARRAY_A);
+        $stillLive += $exists($sourceBucket, $file['object_key']) ? 1 : 0;
+        $archived += $file['status'] === 'deleted' && $file['archived_at'] !== null
+            && $exists($backupBucket, \NetworkMediaOffload\Support\ObjectKeyGenerator::backupArchive($sourceBucket, $file['archived_at'], $file['object_key'])) ? 1 : 0;
+    }
+
+    $check($stillLive === 0, 'second upload no longer in the live bucket');
+    $check($archived === count($secondFileIds), 'second upload kept in the backup archive, row marked deleted');
+
+    [, $again] = $ajax('network_media_offload_preview_restore', $localized['restoreNonce'], ['bucket' => $sourceBucket, 'run_id' => $run['run_id']]);
+    $check(($again['data']['remove'] ?? null) === 0 && ($again['data']['restore'] ?? null) === 0, 'the same restore again has nothing to do');
+} catch (\Throwable $exception) {
+    $failures++;
+    WP_CLI::warning('Stopped early: ' . $exception->getMessage());
+} finally {
+    WP_CLI::log('Cleaning up…');
+
+    if ($settingsSnapshot !== null) {
+        $id = (int) $settingsSnapshot['id'];
+        unset($settingsSnapshot['id']);
+        $wpdb->update(Tables::networkSettings(), $settingsSnapshot, ['id' => $id]);
+    }
+
+    switch_to_blog($blogId);
+
+    foreach ($attachmentIds as $attachmentId) {
+        wp_delete_attachment($attachmentId, true);
+    }
+
+    restore_current_blog();
+
+    if ($attachmentIds !== []) {
+        $placeholders = implode(',', array_fill(0, count($attachmentIds), '%d'));
+        $objectIds = $wpdb->get_col($wpdb->prepare(
+            'SELECT id FROM ' . Tables::objects() . " WHERE blog_id = %d AND attachment_id IN ({$placeholders})",
+            $blogId,
+            ...$attachmentIds
+        ));
+
+        if ($objectIds !== []) {
+            $objectPlaceholders = implode(',', array_fill(0, count($objectIds), '%d'));
+            $wpdb->query($wpdb->prepare('DELETE FROM ' . Tables::jobs() . " WHERE media_object_id IN ({$objectPlaceholders})", ...$objectIds));
+            $wpdb->query($wpdb->prepare('DELETE FROM ' . Tables::objectFiles() . " WHERE media_object_id IN ({$objectPlaceholders})", ...$objectIds));
+            $wpdb->query($wpdb->prepare('DELETE FROM ' . Tables::objects() . " WHERE id IN ({$objectPlaceholders})", ...$objectIds));
+        }
+    }
+
+    foreach ($wpdb->get_col('SELECT id FROM ' . Tables::backupRuns()) as $runId) {
+        if (! in_array($runId, $runIdsBefore, true)) {
+            delete_site_transient('network_media_offload_backup_cursor_' . $runId);
+            $wpdb->delete(Tables::backupRuns(), ['id' => (int) $runId]);
+        }
+    }
+
+    delete_site_transient('network_media_offload_backup_restore');
+
+    // Both buckets were verified empty at the start, so everything in
+    // them now was created by this test.
+    foreach ([$sourceBucket, $backupBucket] as $bucket) {
+        $remaining = $sdk->listObjectsV2(['Bucket' => $bucket, 'MaxKeys' => 1])['KeyCount'] ?? 0;
+
+        if ($remaining > 0) {
+            foreach ($sdk->getPaginator('ListObjectsV2', ['Bucket' => $bucket]) as $listing) {
+                foreach ($listing['Contents'] ?? [] as $object) {
+                    $sdk->deleteObject(['Bucket' => $bucket, 'Key' => $object['Key']]);
+                }
+            }
+        }
+    }
+
+    foreach ($tempFiles as $path) {
+        @unlink($path);
+    }
+
+    WP_Session_Tokens::get_instance($admin->ID)->destroy($sessionToken);
+}
+
+if ($failures > 0) {
+    WP_CLI::error("{$failures} check(s) failed.");
+}
+
+WP_CLI::success('All admin entry-point checks passed.');

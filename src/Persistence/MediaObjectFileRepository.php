@@ -214,6 +214,169 @@ final class MediaObjectFileRepository
     }
 
     /**
+     * Phase 7: removed from use but still in the live bucket, waiting
+     * for the next backup sweep to archive it and then delete it. Only
+     * ever set while a backup bucket is configured — see
+     * `DeleteRemoteFilesService::removeFromLiveBucket()`.
+     */
+    public function markObsolete(int $id): void
+    {
+        $this->update($id, ['status' => 'obsolete'], ['%s']);
+    }
+
+    public function markBackedUp(int $id): void
+    {
+        $this->update($id, ['backed_up_at' => current_time('mysql')], ['%s']);
+    }
+
+    /**
+     * Set the moment this file's archive copy is confirmed, before the
+     * live copy is deleted. Its date is the `archive/<date>/` folder that
+     * holds the bytes, which is how a restore finds them later.
+     */
+    public function markArchived(int $id, string $archivedAt): void
+    {
+        $this->update($id, ['archived_at' => $archivedAt], ['%s']);
+    }
+
+    /**
+     * Back in the live bucket after a restore. `archived_at` is cleared
+     * because that archive copy is no longer this row's latest history
+     * (and may be pruned later), and `backed_up_at` because the sweep's
+     * `current/` mirror of it was removed when it was archived.
+     */
+    public function markRestored(int $id): void
+    {
+        $this->update($id, ['status' => 'verified', 'archived_at' => null, 'backed_up_at' => null], ['%s', '%s', '%s']);
+    }
+
+    /**
+     * Superseded or deleted files waiting to be archived, network-wide.
+     * Paged by id so one sweep visits each row once, even ones that fail
+     * — those stay `obsolete` and the next sweep retries them.
+     *
+     * @return array<int, MediaObjectFile>
+     */
+    public function findObsoleteForBackup(string $backupBucket, int $afterId, int $limit): array
+    {
+        return $this->findForBackup("status = 'obsolete'", [], $backupBucket, $afterId, $limit);
+    }
+
+    /**
+     * Verified files not yet mirrored into the backup bucket's
+     * `current/` folder.
+     *
+     * @return array<int, MediaObjectFile>
+     */
+    public function findUnmirroredForBackup(string $backupBucket, int $afterId, int $limit): array
+    {
+        return $this->findForBackup("status = 'verified' AND backed_up_at IS NULL", [], $backupBucket, $afterId, $limit);
+    }
+
+    /**
+     * Restore, "remove" half: files in this bucket that are live now
+     * (verified, or obsolete and not yet archived) but didn't exist yet
+     * at `$restorePoint`. See plan/07-OPEN-QUESTIONS.md #53.
+     *
+     * @return array<int, MediaObjectFile>
+     */
+    public function findAddedSince(string $bucketName, string $restorePoint, int $afterId, int $limit): array
+    {
+        return $this->findForBackup(...$this->addedSinceCondition($bucketName, $restorePoint), afterId: $afterId, limit: $limit);
+    }
+
+    public function countAddedSince(string $bucketName, string $restorePoint): int
+    {
+        return $this->countWhere(...$this->addedSinceCondition($bucketName, $restorePoint));
+    }
+
+    /**
+     * Restore, "bring back" half: files in this bucket that existed at
+     * `$restorePoint` and were archived out of the live bucket after it.
+     *
+     * @return array<int, MediaObjectFile>
+     */
+    public function findRemovedSince(string $bucketName, string $restorePoint, int $afterId, int $limit): array
+    {
+        return $this->findForBackup(...$this->removedSinceCondition($bucketName, $restorePoint), afterId: $afterId, limit: $limit);
+    }
+
+    public function countRemovedSince(string $bucketName, string $restorePoint): int
+    {
+        return $this->countWhere(...$this->removedSinceCondition($bucketName, $restorePoint));
+    }
+
+    /**
+     * Every source bucket the backup bucket holds copies for — what the
+     * restore screen offers to pick from.
+     *
+     * @return array<int, string>
+     */
+    public function bucketsWithBackups(): array
+    {
+        global $wpdb;
+
+        return $wpdb->get_col(
+            'SELECT DISTINCT bucket_name FROM ' . Tables::objectFiles() . "
+             WHERE bucket_name <> '' AND (backed_up_at IS NOT NULL OR archived_at IS NOT NULL)
+             ORDER BY bucket_name"
+        );
+    }
+
+    /**
+     * @return array{0: string, 1: array<int, string>}
+     */
+    private function addedSinceCondition(string $bucketName, string $restorePoint): array
+    {
+        return ["bucket_name = %s AND status IN ('verified', 'obsolete') AND created_at > %s", [$bucketName, $restorePoint]];
+    }
+
+    /**
+     * @return array{0: string, 1: array<int, string>}
+     */
+    private function removedSinceCondition(string $bucketName, string $restorePoint): array
+    {
+        return [
+            "bucket_name = %s AND status = 'deleted' AND archived_at IS NOT NULL AND created_at <= %s AND archived_at > %s",
+            [$bucketName, $restorePoint, $restorePoint],
+        ];
+    }
+
+    /**
+     * The one query shape every backup/restore batch uses: a condition,
+     * paged by id. The backup bucket itself is always excluded as a
+     * source, so a misconfigured "back up into the live bucket" can
+     * never copy a bucket into itself.
+     *
+     * @param array<int, string|int> $args
+     * @return array<int, MediaObjectFile>
+     */
+    private function findForBackup(string $condition, array $args, string $backupBucket = '', int $afterId = 0, int $limit = 25): array
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_results($wpdb->prepare(
+            'SELECT * FROM ' . Tables::objectFiles() . " WHERE {$condition} AND bucket_name <> '' AND bucket_name <> %s AND id > %d ORDER BY id LIMIT %d",
+            ...[...$args, $backupBucket, $afterId, $limit]
+        ), ARRAY_A);
+
+        return array_map(fn (array $row) => $this->fromRow($row), $rows);
+    }
+
+    /**
+     * @param array<int, string|int> $args
+     */
+    private function countWhere(string $condition, array $args): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            'SELECT COUNT(*) FROM ' . Tables::objectFiles() . " WHERE {$condition}",
+            ...$args
+        ));
+    }
+
+    /**
      * @param array<string, mixed> $data
      * @param array<int, string> $formats
      */
@@ -242,7 +405,10 @@ final class MediaObjectFileRepository
             etag: $row['etag'],
             checksum: $row['checksum'],
             status: (string) $row['status'],
-            verifiedAt: $row['verified_at']
+            verifiedAt: $row['verified_at'],
+            backedUpAt: $row['backed_up_at'] ?? null,
+            archivedAt: $row['archived_at'] ?? null,
+            createdAt: $row['created_at'] ?? null
         );
     }
 }

@@ -78,18 +78,31 @@ competing for attention inside Settings' own submenu list)
   schedule is trusted to be enough on its own, unlike the queue's own
   button, which stays useful even with cron configured. See
   `plan/07-OPEN-QUESTIONS.md` #53.
-- **Restore (Phase 7)**: a **Restore from backup** button opens a popup
-  that first asks which bucket (one site, in dedicated mode), then lists
-  every past run for that bucket (`network_media_backup_runs`) in a
-  review-style table — date, name, note, and how many files it covered
-  — not just the most recent one. Any past run can be picked, at the
-  same cost regardless of how far back it is. Picking a run shows a
-  plain-language confirmation ("this will restore N files to their
-  state as of {date} and remove M files added since — this cannot be
-  undone"), then a progress popup for the actual restore against the
-  live bucket. Restoring the matching site/database backup for that
-  same point is a separate step outside this plugin — this only ever
-  restores the bucket. See `plan/07-OPEN-QUESTIONS.md` #53.
+  The name and note fields sit next to the button (both optional), and
+  the popup's Stop only stops watching: cron finishes the run.
+  Settings fields: the backup bucket name (blank turns backup off), a
+  retention period in days (minimum 1), and a "Run a backup every day
+  at" dropdown of hours in the network's timezone, with "No schedule"
+  as its blank option, so "no schedule" can never be saved as midnight.
+- **Restore (Phase 7)**: a **Restore from backup** section, shown once
+  a backup bucket is set. A bucket dropdown (every source bucket the
+  backup holds copies for — one site, in dedicated mode) and, below it,
+  a table of every finished run still inside the retention window
+  (`network_media_backup_runs`) — finish time, name, note, and file
+  counts ("14 new, 3 archived, 0 failed") — not just the most recent
+  one, picked with a radio button. Any listed run can be picked, at the
+  same cost regardless of how far back it is. Built on the page rather
+  than inside the shared popup, since the popup's review table is a
+  multi-select checkbox list and this is a single choice. **Restore this
+  bucket…** fetches the real counts, then shows a plain-language
+  confirmation: how many files will be put back, how many added since
+  will be removed (and that removed files stay in the backup's archive
+  for the retention period), and that this must run **before**
+  restoring the site's own database backup for the same point. Then the
+  shared progress popup runs the restore; its Stop really stops, and
+  running the same restore again resumes it. Restoring the matching
+  site/database backup is a separate step outside this plugin; this
+  only ever restores the bucket. See `plan/07-OPEN-QUESTIONS.md` #53.
 
 ## 3. Per-Site screen (each connected site's own admin)
 
@@ -317,3 +330,10 @@ minutes by default) without being picked up, the notice says so in
 plain language and points at setting up a real server-level cron job
 instead of relying on visits — see `plan/07-OPEN-QUESTIONS.md` #22 for
 why an admin notice, not a bigger fix, was the answer here.
+
+Phase 7 adds a second check to the same notice class, same audience:
+when a daily backup schedule is set and no backup has finished in the
+last 26 hours (measured from the last finished run, or from when the
+settings were last saved if there has never been one), it says so and
+points at the same server-level cron fix. See
+`plan/07-OPEN-QUESTIONS.md` #53.

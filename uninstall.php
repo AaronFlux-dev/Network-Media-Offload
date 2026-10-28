@@ -32,6 +32,7 @@ global $wpdb;
 // These are network-wide tables (base_prefix, not per-site prefix) —
 // one DROP each covers the whole network, not once per site.
 foreach ([
+    Tables::backupRuns(),
     Tables::jobs(),
     Tables::objectFiles(),
     Tables::objects(),

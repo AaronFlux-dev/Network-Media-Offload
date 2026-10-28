@@ -191,18 +191,19 @@ and why bucket versioning alone doesn't solve "restore to yesterday."
   reasoning as credentials/bucket mode): a backup bucket name, a
   retention period in days (default 30), and an optional scheduled
   hour.
-- `SpacesClient` gains one new method, `copy()` — a server-side
-  `CopyObject` call, the same kind of single addition Phase 6 needed
-  for `get()`. Nothing routes through the WordPress server.
-- A superseded revision is no longer deleted from the bucket directly
-  — but only once backup is actually configured. With backup off,
-  nothing changes: the file is deleted exactly as it is today. With
-  backup on, it's marked `obsolete` (a status already named in the
-  schema, never previously set) instead, and left alone until the next
-  sweep backs it up and deletes it as one step — "replace before
-  delete" satisfied by the sweep being what performs the delete, not by
-  rushing the backup ahead of a schedule. One trigger, not an immediate
-  one plus a scheduled one.
+- `SpacesClient` gains `copy()` (a server-side `CopyObject` call;
+  nothing routes through the WordPress server), plus `listFolders()`
+  and `deletePrefix()` for retention pruning.
+- A file leaving use (a superseded revision, or a deleted attachment's
+  files with "also delete from the bucket" on) is no longer deleted
+  from the bucket directly — but only once backup is actually
+  configured. With backup off, nothing changes: the file is deleted
+  exactly as it is today. With backup on, it's marked `obsolete` (a
+  status already named in the schema, never previously set) instead,
+  and left alone until the next sweep backs it up and deletes it as one
+  step — "replace before delete" satisfied by the sweep being what
+  performs the delete, not by rushing the backup ahead of a schedule.
+  One trigger, not an immediate one plus a scheduled one.
 - A newly-verified file is mirrored (not archived) by the same sweep,
   tracked by a new `backed_up_at` column so an unchanged file is never
   re-copied on a later sweep.
@@ -229,7 +230,9 @@ and why bucket versioning alone doesn't solve "restore to yesterday."
   date, name, note, and file counts. Restoring to an older run costs
   the same two queries as restoring to a recent one, since each file's
   own revision history already records exactly when it was live —
-  nothing needs replaying day by day.
+  nothing needs replaying day by day. The bucket restore must run
+  before the site's database restore, since this plugin's records live
+  in that database.
 
 No WP-CLI command — confirmed this plugin has none anywhere, and
 deliberately so (`NetworkSettingsController`'s own "Process queue now"
@@ -245,7 +248,7 @@ the live bucket before its backup copy exists; and pick any one
 bucket's past run and restore it from a real admin screen, not a
 runbook alone — understanding that this restores the bucket only, paired
 by the admin with their own separate site/database restore for the same
-point in time.
+point in time, run after it.
 
 ## What's still deliberately not in this roadmap
 

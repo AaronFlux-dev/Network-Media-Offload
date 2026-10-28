@@ -24,13 +24,28 @@ final class NetworkSettings
         public readonly ?string $sharedDeliveryDomain = null,
         public readonly bool $deleteRemoteOnAttachmentDelete = false,
         public readonly bool $removeDataOnUninstall = false,
+        public readonly string $backupBucketName = '',
+        public readonly int $backupRetentionDays = self::DEFAULT_BACKUP_RETENTION_DAYS,
+        public readonly ?int $backupScheduledHour = null,
         public readonly ?string $updatedAt = null
     ) {
     }
 
+    public const DEFAULT_BACKUP_RETENTION_DAYS = 30;
+
     public function hasCredentials(): bool
     {
         return $this->accessKey !== '' && $this->secretKey !== '';
+    }
+
+    /**
+     * Backup is on when a backup bucket is named — no separate toggle,
+     * same as every other "is this set up" check here. See
+     * plan/07-OPEN-QUESTIONS.md #53.
+     */
+    public function hasBackup(): bool
+    {
+        return $this->backupBucketName !== '';
     }
 
     public function bucketNameForSite(SiteSettings $siteSettings): string

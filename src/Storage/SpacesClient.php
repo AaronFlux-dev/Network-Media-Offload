@@ -6,6 +6,7 @@ namespace NetworkMediaOffload\Storage;
 
 use Aws\Exception\AwsException;
 use Aws\S3\S3Client;
+use NetworkMediaOffload\Persistence\NetworkSettings;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -16,11 +17,6 @@ if (! defined('ABSPATH')) {
  * endpoint. Business logic (what to push, when, retries) lives in
  * Services, not here — this class only knows how to talk to one
  * bucket.
- *
- * put()/head()/delete() aren't called anywhere yet in Phase 1 — only
- * testConnection() is, from the network settings screen. They're built
- * now, per plan/06-ROADMAP.md's Phase 1 scope, because Phase 2's
- * PushAttachmentService is the thing that will call them next.
  */
 final class SpacesClient
 {
@@ -40,11 +36,15 @@ final class SpacesClient
         string $region,
         string $accessKey,
         string $secretKey,
-        string $bucket
+        string $bucket,
+        array $sdkOptions = []
     ) {
         $this->bucket = $bucket;
 
-        $this->client = new S3Client([
+        // `$sdkOptions` is only ever passed by unit tests (an SDK
+        // `MockHandler` as `handler`), so they can check which bucket
+        // calls a service makes without a real bucket.
+        $this->client = new S3Client($sdkOptions + [
             'version' => 'latest',
             'region' => $region,
             'endpoint' => $endpoint,
@@ -57,6 +57,23 @@ final class SpacesClient
                 'timeout' => self::REQUEST_TIMEOUT_SECONDS,
             ],
         ]);
+    }
+
+    /**
+     * A client for one bucket using the saved network credentials — the
+     * construction every service acting on stored settings needs, instead
+     * of each one repeating the same five arguments. TestConnectionService
+     * still builds its own, since it tests unsaved form values.
+     */
+    public static function forBucket(NetworkSettings $settings, string $bucket): self
+    {
+        return new self(
+            SpacesEndpoint::forRegion($settings->region),
+            $settings->region,
+            $settings->accessKey,
+            $settings->secretKey,
+            $bucket
+        );
     }
 
     public function testConnection(): ConnectionTestResult
@@ -183,6 +200,74 @@ final class SpacesClient
             'Key' => $objectKey,
             'SaveAs' => $destinationPath,
         ]);
+    }
+
+    /**
+     * Server-side copy of one object from `$sourceBucket` into this
+     * bucket — DigitalOcean moves the bytes itself, nothing passes
+     * through the WordPress server. Phase 7's backup and restore are the
+     * only callers (plan/07-OPEN-QUESTIONS.md #53).
+     *
+     * A single `CopyObject`, never the SDK's `copy()` helper, for the
+     * same reason `put()` avoids multipart: the helper switches to a
+     * multipart copy for large objects, whose ETag is no longer the
+     * plain MD5 callers compare against to confirm the copy.
+     *
+     * @return string the new object's ETag
+     */
+    public function copy(string $sourceBucket, string $sourceKey, string $objectKey, bool $public = false): string
+    {
+        $result = $this->client->copyObject([
+            'Bucket' => $this->bucket,
+            'Key' => $objectKey,
+            'CopySource' => $sourceBucket . '/' . rawurlencode($sourceKey),
+            'MetadataDirective' => 'COPY',
+            // ACLs aren't copied with the object: a restored live file
+            // has to be made public again, a backup copy stays private.
+            'ACL' => $public ? 'public-read' : 'private',
+        ]);
+
+        return trim((string) ($result['CopyObjectResult']['ETag'] ?? ''), '"');
+    }
+
+    /**
+     * The "folder" names directly under `$prefix` (S3 common prefixes,
+     * returned without `$prefix` or the trailing slash) — used by backup
+     * retention to find dated `archive/<date>/` folders without listing
+     * every object inside them.
+     *
+     * @return array<int, string>
+     */
+    public function listFolders(string $prefix): array
+    {
+        $folders = [];
+
+        $pages = $this->client->getPaginator('ListObjectsV2', [
+            'Bucket' => $this->bucket,
+            'Prefix' => $prefix,
+            'Delimiter' => '/',
+        ]);
+
+        foreach ($pages as $page) {
+            foreach ($page['CommonPrefixes'] ?? [] as $commonPrefix) {
+                $folders[] = rtrim(substr((string) $commonPrefix['Prefix'], strlen($prefix)), '/');
+            }
+        }
+
+        return $folders;
+    }
+
+    /**
+     * Deletes every object whose key starts with `$prefix`. Refuses an
+     * empty prefix — that would mean the whole bucket.
+     */
+    public function deletePrefix(string $prefix): void
+    {
+        if ($prefix === '') {
+            throw new \InvalidArgumentException('Refusing to delete with an empty prefix.');
+        }
+
+        $this->client->deleteMatchingObjects($this->bucket, $prefix);
     }
 
     /**

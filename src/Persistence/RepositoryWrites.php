@@ -80,15 +80,33 @@ trait RepositoryWrites
 
         $columns = array_keys($data);
         $columnList = implode(', ', $columns);
-        $placeholders = implode(', ', $formats);
+        $placeholders = [];
+        $values = [];
+
+        // `$wpdb->prepare()` has no NULL placeholder — a null bound to
+        // `%d` becomes 0 and to `%s` becomes '' — so a null value is
+        // written as a literal NULL instead. Found adding Phase 7's
+        // nullable `backup_scheduled_hour`, where 0 means midnight, not
+        // "no schedule."
+        foreach (array_values($data) as $index => $value) {
+            if ($value === null) {
+                $placeholders[] = 'NULL';
+
+                continue;
+            }
+
+            $placeholders[] = $formats[$index];
+            $values[] = $value;
+        }
+
         $updateClause = implode(', ', array_map(
             static fn (string $column) => "{$column} = VALUES({$column})",
             $columns
         ));
 
         $result = $wpdb->query($wpdb->prepare(
-            "INSERT INTO {$table} ({$columnList}) VALUES ({$placeholders}) ON DUPLICATE KEY UPDATE {$updateClause}",
-            ...array_values($data)
+            "INSERT INTO {$table} ({$columnList}) VALUES (" . implode(', ', $placeholders) . ") ON DUPLICATE KEY UPDATE {$updateClause}",
+            ...$values
         ));
 
         if ($result === false) {

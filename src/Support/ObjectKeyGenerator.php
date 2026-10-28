@@ -23,4 +23,30 @@ final class ObjectKeyGenerator
             ? 'uploads/' . $relativePath
             : 'sites/' . $blogId . '/uploads/' . $relativePath;
     }
+
+    /**
+     * Phase 7 backup bucket layout, namespaced per source bucket:
+     * `<source>/current/<key>` mirrors what's live now. See
+     * plan/07-OPEN-QUESTIONS.md #53.
+     */
+    public static function backupCurrent(string $sourceBucket, string $objectKey): string
+    {
+        return $sourceBucket . '/current/' . $objectKey;
+    }
+
+    /**
+     * `<source>/archive/<date>/<key>` holds a file removed from the live
+     * bucket on that date. `$archivedAt` is the row's own `archived_at`
+     * (a `Y-m-d H:i:s` string), so the folder can always be found again
+     * from the database alone.
+     */
+    public static function backupArchive(string $sourceBucket, string $archivedAt, string $objectKey): string
+    {
+        return self::backupArchivePrefix($sourceBucket) . substr($archivedAt, 0, 10) . '/' . $objectKey;
+    }
+
+    public static function backupArchivePrefix(string $sourceBucket): string
+    {
+        return $sourceBucket . '/archive/';
+    }
 }

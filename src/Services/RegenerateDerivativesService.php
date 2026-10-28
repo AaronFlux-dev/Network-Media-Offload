@@ -10,7 +10,6 @@ use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettings;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
-use NetworkMediaOffload\Storage\SpacesEndpoint;
 use NetworkMediaOffload\Support\AttachmentFiles;
 use NetworkMediaOffload\Support\AttachmentRelativePath;
 use NetworkMediaOffload\Support\BucketFileDownloader;
@@ -130,13 +129,7 @@ final class RegenerateDerivativesService
 
     private function pullOne(MediaObjectFile $fileRow, NetworkSettings $networkSettings, string $basedir): bool
     {
-        $client = new SpacesClient(
-            SpacesEndpoint::forRegion($networkSettings->region),
-            $networkSettings->region,
-            $networkSettings->accessKey,
-            $networkSettings->secretKey,
-            $fileRow->bucketName
-        );
+        $client = SpacesClient::forBucket($networkSettings, $fileRow->bucketName);
 
         return BucketFileDownloader::download($client, $fileRow, $basedir);
     }

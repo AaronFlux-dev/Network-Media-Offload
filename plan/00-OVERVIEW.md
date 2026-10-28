@@ -38,13 +38,12 @@ already-offloaded files to a *different* bucket remains a distinct,
 unbuilt, explicitly-confirmed action if it's ever wanted. See
 `07-OPEN-QUESTIONS.md` #45.
 
-Backup was never explicitly on this exclusion list, but it was never
-built either — once retention removes a local copy, that file has
-exactly one copy anywhere, and nothing in this plan protects it or
-allows restoring a past state the way a server backup already restores
-everything else. Raised directly once offloaded media was actually
-live on production: Phase 7 of `06-ROADMAP.md`. See
-`07-OPEN-QUESTIONS.md` #53.
+Backup was never on this exclusion list, but it wasn't in the original
+plan either: once retention removes a local copy, that file has exactly
+one copy anywhere. Raised once offloaded media was live on production
+and now built as Phase 7 of `06-ROADMAP.md`: a separate backup bucket,
+and restore of one bucket to any past backup within the retention
+period. See `07-OPEN-QUESTIONS.md` #53.
 
 ## Core promise
 

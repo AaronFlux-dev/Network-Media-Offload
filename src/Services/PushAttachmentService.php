@@ -12,9 +12,7 @@ use NetworkMediaOffload\Persistence\NetworkSettings;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
-use NetworkMediaOffload\Storage\SpacesEndpoint;
 use NetworkMediaOffload\Support\AttachmentFiles;
-use NetworkMediaOffload\Support\GroupFilesByBucket;
 use NetworkMediaOffload\Support\LocalFileRemover;
 use NetworkMediaOffload\Support\ObjectKeyGenerator;
 use NetworkMediaOffload\Support\OffloadLocationMeta;
@@ -35,7 +33,8 @@ final class PushAttachmentService
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
         private readonly SiteSettingsRepository $siteSettings = new SiteSettingsRepository(),
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
-        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository()
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository(),
+        private readonly DeleteRemoteFilesService $deleteRemoteFiles = new DeleteRemoteFilesService()
     ) {
     }
 
@@ -117,13 +116,7 @@ final class PushAttachmentService
 
         $mediaObject = $this->objects->findOrCreate($blogId, $attachmentId);
 
-        $client = new SpacesClient(
-            SpacesEndpoint::forRegion($networkSettings->region),
-            $networkSettings->region,
-            $networkSettings->accessKey,
-            $networkSettings->secretKey,
-            $bucketName
-        );
+        $client = SpacesClient::forBucket($networkSettings, $bucketName);
 
         // Stamped on every file object as x-amz-meta-* headers so the
         // bucket object is self-identifying without needing our own
@@ -332,32 +325,10 @@ final class PushAttachmentService
             return;
         }
 
-        $failures = 0;
-
-        foreach (GroupFilesByBucket::group($staleFiles) as $bucketName => $filesInBucket) {
-            if ($bucketName === '') {
-                $failures += count($filesInBucket);
-
-                continue;
-            }
-
-            $client = new SpacesClient(
-                SpacesEndpoint::forRegion($networkSettings->region),
-                $networkSettings->region,
-                $networkSettings->accessKey,
-                $networkSettings->secretKey,
-                $bucketName
-            );
-
-            foreach ($filesInBucket as $file) {
-                try {
-                    $client->delete($file->objectKey);
-                    $this->objectFiles->markDeleted($file->id);
-                } catch (\Throwable) {
-                    $failures++;
-                }
-            }
-        }
+        // Same removal step attachment deletion uses — with a backup
+        // bucket configured it only marks these `obsolete` for the next
+        // backup sweep to archive and then delete.
+        $failures = $this->deleteRemoteFiles->removeFromLiveBucket($networkSettings, $staleFiles);
 
         if ($failures > 0) {
             $this->objects->recordRemoteDeleteFailure($mediaObject->id, sprintf(

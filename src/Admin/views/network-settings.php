@@ -11,6 +11,8 @@
  * @var string $dedicatedPreview
  * @var string $accessKeyMasked
  * @var string $secretKeyMasked
+ * @var array<int, \NetworkMediaOffload\Persistence\BackupRun> $restorableRuns
+ * @var array<int, string> $restorableBuckets
  * @var bool $justUpdated
  */
 
@@ -186,6 +188,45 @@ if (! defined('ABSPATH')) {
             </tr>
         </table>
 
+        <h2><?php esc_html_e('Backup', 'network-media-offload'); ?></h2>
+        <p class="description nmo-section-intro">
+            <?php esc_html_e('Keeps a second copy of every offloaded file in a separate bucket, so the bucket can be put back to an earlier day the same way a site backup can. New files are copied to the backup bucket. A file that is replaced or deleted stays in the live bucket until the next backup has archived it, and only then is removed. Nothing leaves the live bucket without a backup copy.', 'network-media-offload'); ?>
+        </p>
+
+        <table class="form-table" role="presentation">
+            <tr>
+                <th scope="row"><label for="nmo-backup-bucket"><?php esc_html_e('Backup bucket name', 'network-media-offload'); ?></label></th>
+                <td>
+                    <input type="text" id="nmo-backup-bucket" name="backup_bucket_name" class="regular-text"
+                        value="<?php echo esc_attr($settings->backupBucketName); ?>">
+                    <p class="description"><?php esc_html_e('A separate, empty DigitalOcean Space in the same region, used only for backups. Leave blank to turn backup off. Files from every site are kept in this one bucket, in a folder per source bucket.', 'network-media-offload'); ?></p>
+                </td>
+            </tr>
+            <tr>
+                <th scope="row"><label for="nmo-backup-retention"><?php esc_html_e('Keep archived files for', 'network-media-offload'); ?></label></th>
+                <td>
+                    <input type="number" id="nmo-backup-retention" name="backup_retention_days" class="small-text" min="1" step="1"
+                        value="<?php echo esc_attr((string) $settings->backupRetentionDays); ?>">
+                    <?php esc_html_e('days', 'network-media-offload'); ?>
+                    <p class="description"><?php esc_html_e('How far back you can restore. Replaced and deleted files older than this are removed from the backup bucket.', 'network-media-offload'); ?></p>
+                </td>
+            </tr>
+            <tr>
+                <th scope="row"><label for="nmo-backup-hour"><?php esc_html_e('Run a backup every day at', 'network-media-offload'); ?></label></th>
+                <td>
+                    <select id="nmo-backup-hour" name="backup_scheduled_hour">
+                        <option value="" <?php selected($settings->backupScheduledHour, null); ?>><?php esc_html_e('No schedule (back up manually)', 'network-media-offload'); ?></option>
+                        <?php for ($hour = 0; $hour <= 23; $hour++) : ?>
+                            <option value="<?php echo esc_attr((string) $hour); ?>" <?php selected($settings->backupScheduledHour, $hour); ?>>
+                                <?php echo esc_html(sprintf('%02d:00', $hour)); ?>
+                            </option>
+                        <?php endfor; ?>
+                    </select>
+                    <p class="description"><?php esc_html_e('In this network\'s timezone. With no schedule, backups only happen when you press "Back up now" below, and replaced or deleted files stay in the live bucket until you do.', 'network-media-offload'); ?></p>
+                </td>
+            </tr>
+        </table>
+
         <h2><?php esc_html_e('When this plugin is deleted', 'network-media-offload'); ?></h2>
 
         <table class="form-table" role="presentation">
@@ -218,4 +259,79 @@ if (! defined('ABSPATH')) {
     <button type="button" class="button button-secondary" id="nmo-process-queue-now">
         <?php esc_html_e('Process queue now', 'network-media-offload'); ?>
     </button>
+
+    <?php if ($settings->hasBackup()) : ?>
+        <?php if ($settings->backupScheduledHour === null) : ?>
+            <h2><?php esc_html_e('Back up now', 'network-media-offload'); ?></h2>
+            <p class="description">
+                <?php esc_html_e('No daily schedule is set, so backups only happen when you run one here. It keeps going until everything is backed up, even if you close this window.', 'network-media-offload'); ?>
+            </p>
+            <p class="nmo-backup-now">
+                <input type="text" id="nmo-backup-name" class="regular-text" placeholder="<?php esc_attr_e('Name (optional)', 'network-media-offload'); ?>">
+                <input type="text" id="nmo-backup-note" class="regular-text" placeholder="<?php esc_attr_e('Note (optional), e.g. "before redesign"', 'network-media-offload'); ?>">
+                <button type="button" class="button button-secondary" id="nmo-backup-now">
+                    <?php esc_html_e('Back up now', 'network-media-offload'); ?>
+                </button>
+            </p>
+        <?php endif; ?>
+
+        <h2><?php esc_html_e('Restore from backup', 'network-media-offload'); ?></h2>
+        <p class="description nmo-section-intro">
+            <?php esc_html_e('Puts one bucket back to how it was when a past backup finished. This restores the bucket only. To restore a whole site to that point, run this first, then restore your site\'s own database backup for the same time.', 'network-media-offload'); ?>
+        </p>
+
+        <?php if ($restorableRuns === [] || $restorableBuckets === []) : ?>
+            <p><?php esc_html_e('There is nothing to restore yet. Restore points appear here once a backup has finished.', 'network-media-offload'); ?></p>
+        <?php else : ?>
+            <p>
+                <label for="nmo-restore-bucket"><?php esc_html_e('Bucket to restore:', 'network-media-offload'); ?></label>
+                <select id="nmo-restore-bucket">
+                    <?php foreach ($restorableBuckets as $bucketName) : ?>
+                        <option value="<?php echo esc_attr($bucketName); ?>"><?php echo esc_html($bucketName); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </p>
+            <table class="widefat striped nmo-restore-runs">
+                <thead>
+                    <tr>
+                        <td class="check-column"></td>
+                        <th><?php esc_html_e('Finished', 'network-media-offload'); ?></th>
+                        <th><?php esc_html_e('Name', 'network-media-offload'); ?></th>
+                        <th><?php esc_html_e('Note', 'network-media-offload'); ?></th>
+                        <th><?php esc_html_e('Files', 'network-media-offload'); ?></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($restorableRuns as $run) : ?>
+                        <tr>
+                            <th scope="row" class="check-column">
+                                <input type="radio" name="nmo_restore_run" value="<?php echo esc_attr((string) $run->id); ?>"
+                                    data-restore-point="<?php echo esc_attr((string) $run->completedAt); ?>"
+                                    id="nmo-restore-run-<?php echo esc_attr((string) $run->id); ?>">
+                            </th>
+                            <td><label for="nmo-restore-run-<?php echo esc_attr((string) $run->id); ?>"><?php echo esc_html((string) $run->completedAt); ?></label></td>
+                            <td><?php echo esc_html($run->name); ?></td>
+                            <td><?php echo esc_html((string) $run->note); ?></td>
+                            <td>
+                                <?php
+                                echo esc_html(sprintf(
+                                    /* translators: 1: new files copied, 2: removed files archived, 3: failed copies */
+                                    __('%1$d new, %2$d archived, %3$d failed', 'network-media-offload'),
+                                    $run->filesMirrored,
+                                    $run->filesArchived,
+                                    $run->filesFailed
+                                ));
+                                ?>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+            <p>
+                <button type="button" class="button button-secondary" id="nmo-restore-start">
+                    <?php esc_html_e('Restore this bucket…', 'network-media-offload'); ?>
+                </button>
+            </p>
+        <?php endif; ?>
+    <?php endif; ?>
 </div>
