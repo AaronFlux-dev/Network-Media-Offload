@@ -216,7 +216,7 @@ and why bucket versioning alone doesn't solve "restore to yesterday."
   button.
 - Backup bucket layout: one shared bucket, namespaced per source bucket
   (`<backup-bucket>/<source-bucket>/current/...` and
-  `.../archive/<date>/...` for whatever `current/` held before being
+  `.../archive/<date>/<row id>/...` for whatever `current/` held before being
   replaced or removed) — the dated-snapshot shape a restore applies
   against, built natively instead of via an external sync tool.
 - Retention pruning of old dated archive folders is bucket-wide

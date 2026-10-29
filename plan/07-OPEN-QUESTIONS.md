@@ -2199,3 +2199,100 @@ Closed in three places, all reusing existing pieces:
   unreachable backup bucket puts no file at risk.
 - **The health notice** also warns when the latest finished backup had
   failed copies, with or without a schedule.
+
+**54. Independent code review of Phase 7 (2026-10-29): what it found and
+what was done.** Run per `08-WORKING-RULES.md` §5 by a reviewer given
+the code only (no plan, README, or conversation). 26 findings. Each was
+checked against the code before acting on it.
+
+*Fixed, with a test that fails without the fix* (a mutation check
+reintroduced three of these bugs and the new tests caught all of them):
+
+- **A stale `archived_at` could delete a live file with no current
+  backup.** `archive()` trusted any recorded archive copy and skipped
+  copying. A row that was restored, re-pushed, and superseded again kept
+  its old `archived_at`; so did a row whose archive folder had been
+  pruned, or whose backup bucket had since changed. Now `archive()`
+  looks the recorded copy up and compares its ETag, archives again if it
+  isn't there, and `markVerified()` clears `archived_at`/`backed_up_at`.
+- **Two rows can share an object key** (a re-uploaded file, or
+  `IMAGE_EDIT_OVERWRITE`), so archiving or restoring the older row could
+  delete or overwrite a live file belonging to another. Archiving such a
+  row now only retires it; a restore skips bringing it back
+  (`hasOtherLiveRowForKey()`). The pre-Phase-7 immediate delete
+  (`removeFromLiveBucket()` with backup off) has the same exposure and is
+  unchanged; see deferred.
+- **A second archive of the same key on the same day overwrote the
+  first.** Archive keys are now `archive/<date>/<row id>/<key>`. Free to
+  change because nothing had shipped.
+- **`markArchived()` failing was ignored**, so the live file could be
+  deleted with no recorded archive copy for a restore to find. It now
+  returns whether the write worked, and the live delete is skipped if it
+  didn't.
+- **Concurrency.** Cron runs per subsite, so several requests plus an
+  open popup could all work one run, turning one real copy into a spurious
+  failure and double-counting. `tick()` is now serialised by a MySQL
+  `GET_LOCK` (`Support\NamedLock`, released automatically if the request
+  dies, scoped to the install). A busy caller does no work; the cron loop
+  stops on `busy`. The same lock serialises restore batches, and progress
+  is read under it.
+- **A restore could be started over a running one** (resetting its
+  progress), and a backup could start during a restore. Both are refused.
+  A restore's saved progress now expires after 30 idle minutes, not 24
+  hours, so an abandoned tab can't hold the scheduled backup off.
+- **A run could stay open forever** if backup was turned off mid-run;
+  cron now closes it.
+- **A live bucket saved as the backup bucket** silently did nothing
+  (live files are excluded as sources, yet files were held back from
+  deletion). Saving it is now refused: backup stays off and the screen
+  says why. One shared message with Test Connection.
+- **Changing the backup bucket** left every file marked as mirrored, so
+  the new bucket would never be filled. Saving a different bucket now
+  clears the mirrored markers, so the next backup mirrors everything.
+- **Failures were silent**: caught exceptions are now logged with the
+  step, file, and reason; `INSERT IGNORE` failing to start a run is
+  logged when no other run explains it.
+- **Duplication**: `TestConnectionService` built its clients by hand
+  after `SpacesClient::forBucket()` was added to remove exactly that. It
+  now goes through `forBucket()`.
+- **Tests**: the restore SQL boundaries, batch paging, preview/batch
+  conditions agreeing, failed writes (the fake database can now fail),
+  stale records, shared keys, and the lock, plus real-bucket cases for
+  each scenario above in `backup-restore-e2e.php`.
+
+*Deferred, with reasons:*
+
+- **Timestamps mix timezones** (finding 5). `created_at` is written in
+  the pushing subsite's timezone and run times in whichever blog context
+  cron runs in; a restore compares them. Correct whenever every site on
+  the network uses one timezone, wrong by the offset otherwise. This
+  predates Phase 7 for `created_at` (every table uses `current_time()`),
+  so a real fix means a policy for the whole plugin, not a patch here.
+  **Open: do the production sites share one timezone?**
+- **Status-guarded updates** (7): `markDeleted()` etc. update by id only,
+  so a push finishing between the sweep's read and its delete could be
+  overwritten. The window is the length of one copy and the shared-key
+  check narrows it; revisit if it's ever seen.
+- **Restore-point gaps** (8): files deleted while backup was off have no
+  archive copy, so a restore can't bring them back (it reports what it
+  can). `created_at` is when the row was created, not verified. Archive
+  times have one-second resolution, so an archive in the same second a
+  run finished can land either side. Deleting a site deletes its file
+  rows (`SiteDeletedSubscriber`), including their restore history.
+- **Cursor in a transient** (12): with an object cache that evicts it, a
+  persistently failing row could be revisited and the run not finish.
+  The cursor would move onto the run row if this is ever seen.
+- **Bucket name validation** (20) and **pruning assumes the backup
+  bucket is used only for backups** (21): the setting's help text says
+  so; pruning only deletes `Y-m-d` folders under `<x>/archive/`.
+- **`removeFromLiveBucket()` with backup off** deletes by key without the
+  shared-key check (pre-existing behavior, unchanged).
+
+*Needs a decision (not a bug):* **`current/` is written but never read.**
+A restore only reads `archive/`, so it can undo what the plugin itself
+removed. It cannot bring back a file removed from the live bucket
+outside the plugin (a bad bulk delete in the DigitalOcean dashboard, a
+compromised key): those rows stay `verified`, nothing marks them gone,
+and no restore query matches them. The mirror in `current/` holds the
+copies, but nothing uses them. Part of the original reason for this
+phase (`#53`) was exactly that case.

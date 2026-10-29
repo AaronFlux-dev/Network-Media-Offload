@@ -36,8 +36,8 @@ final class ObjectKeyGeneratorTest extends TestCase
             ObjectKeyGenerator::backupCurrent('site-bucket', 'uploads/2025/09/Icon-2.svg')
         );
         $this->assertSame(
-            'site-bucket/archive/2026-10-28/uploads/2025/09/Icon-2.svg',
-            ObjectKeyGenerator::backupArchive('site-bucket', '2026-10-28 03:15:42', 'uploads/2025/09/Icon-2.svg')
+            'site-bucket/archive/2026-10-28/42/uploads/2025/09/Icon-2.svg',
+            ObjectKeyGenerator::backupArchive('site-bucket', '2026-10-28 03:15:42', 42, 'uploads/2025/09/Icon-2.svg')
         );
         $this->assertSame('site-bucket/archive/', ObjectKeyGenerator::backupArchivePrefix('site-bucket'));
     }

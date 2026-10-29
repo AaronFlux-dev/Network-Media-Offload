@@ -10,6 +10,7 @@ use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\NetworkSettings;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
+use NetworkMediaOffload\Support\NamedLock;
 use NetworkMediaOffload\Support\ObjectKeyGenerator;
 
 if (! defined('ABSPATH')) {
@@ -35,6 +36,7 @@ final class BackupSweepService
     private const BATCH_SIZE = 25;
     private const CRON_TIME_BUDGET_SECONDS = 20;
     private const CURSOR_TRANSIENT_PREFIX = 'network_media_offload_backup_cursor_';
+    private const LOCK_NAME = 'backup_sweep';
 
     public function __construct(
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
@@ -48,7 +50,7 @@ final class BackupSweepService
      * Starts a manual run, or re-attaches to one already in progress
      * rather than starting a second.
      *
-     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool}|string
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool, busy: bool}|string
      *     progress, or a plain-language reason nothing could start
      */
     public function start(string $name, ?string $note): array|string
@@ -59,13 +61,24 @@ final class BackupSweepService
             return __('Enter a backup bucket name and save your settings first.', 'network-media-offload');
         }
 
+        if (BackupRestoreService::isInProgress()) {
+            return __('A restore is running right now. Wait for it to finish, then run a backup.', 'network-media-offload');
+        }
+
         $this->runs->start('manual', $name !== '' ? $name : __('Manual backup', 'network-media-offload'), $note);
 
         return $this->tick() ?? __('The backup could not be started. Try again.', 'network-media-offload');
     }
 
     /**
-     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool}|null
+     * One batch of the active run. Only one request at a time works a
+     * run (a database lock, released automatically if the request dies):
+     * several subsites' cron visits and an open popup can all call this,
+     * and two of them archiving the same file would turn one real copy
+     * into a spurious failure. A caller that finds it busy gets the
+     * run's current progress back with `busy` set, and does no work.
+     *
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool, busy: bool}|null
      *     null when no run is in progress
      */
     public function tick(): ?array
@@ -76,6 +89,28 @@ final class BackupSweepService
             return null;
         }
 
+        if (! NamedLock::acquire(self::LOCK_NAME)) {
+            return $this->progress($run->id, false, true);
+        }
+
+        try {
+            // Re-read under the lock: whoever held it may have just
+            // finished this run.
+            $fresh = $this->runs->find($run->id);
+
+            return $fresh !== null && $fresh->isRunning()
+                ? $this->tickLocked($fresh)
+                : $this->progress($run->id, true);
+        } finally {
+            NamedLock::release(self::LOCK_NAME);
+        }
+    }
+
+    /**
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool, busy: bool}
+     */
+    private function tickLocked(BackupRun $run): array
+    {
         $settings = $this->networkSettings->get();
 
         if (! $settings->hasBackup() || ! $settings->hasCredentials()) {
@@ -125,14 +160,14 @@ final class BackupSweepService
      * Stops watching only. The run stays active and the cron hook
      * finishes it — same promise as "Process queue now"'s Stop.
      *
-     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool}
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool, busy: bool}
      */
     public function stop(): array
     {
         $run = $this->runs->findActive();
 
         return $run === null
-            ? ['run_id' => 0, 'mirrored' => 0, 'archived' => 0, 'failed' => 0, 'done' => true]
+            ? ['run_id' => 0, 'mirrored' => 0, 'archived' => 0, 'failed' => 0, 'done' => true, 'busy' => false]
             : $this->progress($run->id, true);
     }
 
@@ -147,7 +182,19 @@ final class BackupSweepService
     {
         $settings = $this->networkSettings->get();
 
-        if (! $settings->hasBackup() || ! $settings->hasCredentials() || BackupRestoreService::isInProgress()) {
+        if (! $settings->hasBackup() || ! $settings->hasCredentials()) {
+            // Backup was turned off while a run was open: close it so it
+            // doesn't sit active (and block a restore) indefinitely.
+            $stale = $this->runs->findActive();
+
+            if ($stale !== null) {
+                $this->finish($stale);
+            }
+
+            return;
+        }
+
+        if (BackupRestoreService::isInProgress()) {
             return;
         }
 
@@ -169,7 +216,7 @@ final class BackupSweepService
 
         do {
             $progress = $this->tick();
-        } while ($progress !== null && ! $progress['done'] && microtime(true) < $deadline);
+        } while ($progress !== null && ! $progress['done'] && ! $progress['busy'] && microtime(true) < $deadline);
     }
 
     public static function isScheduleDue(?int $scheduledHour, int $currentHour, bool $alreadyRanToday): bool
@@ -231,9 +278,9 @@ final class BackupSweepService
     }
 
     /**
-     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool}
+     * @return array{run_id: int, mirrored: int, archived: int, failed: int, done: bool, busy: bool}
      */
-    private function progress(int $runId, bool $done): array
+    private function progress(int $runId, bool $done, bool $busy = false): array
     {
         $run = $this->runs->find($runId);
 
@@ -243,6 +290,7 @@ final class BackupSweepService
             'archived' => $run?->filesArchived ?? 0,
             'failed' => $run?->filesFailed ?? 0,
             'done' => $done,
+            'busy' => $busy,
         ];
     }
 }

@@ -187,6 +187,14 @@ final class MediaObjectFileRepository
         $this->update($id, ['status' => 'uploading'], ['%s']);
     }
 
+    /**
+     * `archived_at`/`backed_up_at` are cleared because they describe an
+     * earlier copy of this row's file: a row can come back to `verified`
+     * after being removed (a restore, then a re-push), and the new bytes
+     * have neither been mirrored nor archived. Left in place, a stale
+     * `archived_at` would make a later sweep trust an archive copy that
+     * isn't of these bytes.
+     */
     public function markVerified(int $id, int $remoteSize, string $etag, string $checksum): void
     {
         $this->update($id, [
@@ -195,7 +203,9 @@ final class MediaObjectFileRepository
             'etag' => $etag,
             'checksum' => $checksum,
             'verified_at' => current_time('mysql'),
-        ], ['%s', '%d', '%s', '%s', '%s']);
+            'archived_at' => null,
+            'backed_up_at' => null,
+        ], ['%s', '%d', '%s', '%s', '%s', '%s', '%s']);
     }
 
     public function markFailed(int $id): void
@@ -234,9 +244,44 @@ final class MediaObjectFileRepository
      * live copy is deleted. Its date is the `archive/<date>/` folder that
      * holds the bytes, which is how a restore finds them later.
      */
-    public function markArchived(int $id, string $archivedAt): void
+    public function markArchived(int $id, string $archivedAt): bool
     {
-        $this->update($id, ['archived_at' => $archivedAt], ['%s']);
+        return $this->touchedUpdateIfMatches(Tables::objectFiles(), ['id' => $id], ['%d'], ['archived_at' => $archivedAt], ['%s']);
+    }
+
+    /**
+     * Whether a different row currently has this bucket and object key
+     * as a live (verified) file. Keys come from the file's path, not the
+     * row, so a re-uploaded or edited-in-place file can share a key with
+     * an older row — and the object in the bucket is then the live
+     * row's, whatever the older row says.
+     */
+    public function hasOtherLiveRowForKey(string $bucketName, string $objectKey, int $exceptId): bool
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            'SELECT COUNT(*) FROM ' . Tables::objectFiles() . " WHERE bucket_name = %s AND object_key = %s AND status = 'verified' AND id <> %d",
+            $bucketName,
+            $objectKey,
+            $exceptId
+        )) > 0;
+    }
+
+    /**
+     * When the backup bucket changes, nothing is in the new one yet:
+     * every file has to be mirrored again. `archived_at` is left alone,
+     * since the archive step re-checks that its copy exists.
+     */
+    public function clearBackedUp(): void
+    {
+        global $wpdb;
+
+        $result = $wpdb->query('UPDATE ' . Tables::objectFiles() . ' SET backed_up_at = NULL WHERE backed_up_at IS NOT NULL');
+
+        if ($result === false) {
+            error_log('[network-media-offload] Could not reset backed_up_at after the backup bucket changed: ' . $wpdb->last_error);
+        }
     }
 
     /**

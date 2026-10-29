@@ -255,6 +255,26 @@ try {
     $runRow = $run !== null ? $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . Tables::backupRuns() . ' WHERE id = %d', $run['run_id']), ARRAY_A) : null;
     $check(($runRow['name'] ?? '') === 'Entry point test' && ($runRow['note'] ?? '') === 'before second upload', 'run name and note saved');
 
+    $mirroredCount = static fn () => (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . Tables::objectFiles() . ' WHERE backed_up_at IS NOT NULL');
+    $check($mirroredCount() > 0, 'the backup recorded the files it mirrored');
+    $saveForm($saveNonce, ['backup_bucket_name' => $missingBucket, 'backup_retention_days' => '7', 'backup_scheduled_hour' => '']);
+    $check($mirroredCount() === 0, 'changing the backup bucket clears the mirrored markers so everything is mirrored again');
+    $saveForm($saveNonce, ['backup_bucket_name' => $backupBucket, 'backup_retention_days' => '7', 'backup_scheduled_hour' => '']);
+    $check($mirroredCount() === 0 && $settingsRepo->get()->backupBucketName === $backupBucket, 'switching back restores the setting');
+    $drive('backup', $localized['backupNonce'], ['name' => 'Re-mirror', 'note' => '']);
+    $check($mirroredCount() > 0, 'the next backup mirrors the files into the new bucket');
+
+    // A live bucket must never be accepted as the backup bucket.
+    $saveForm($saveNonce, ['backup_bucket_name' => $sourceBucket, 'backup_retention_days' => '7', 'backup_scheduled_hour' => '']);
+    $check($settingsRepo->get()->backupBucketName === '', 'a live bucket as the backup bucket is not saved: backup stays off');
+    [$page] = $loadPage();
+    $check(str_contains($page['body'], 'is also used for live files') && str_contains($page['body'], 'Backup was not turned on'), 'the screen says why');
+    $saveForm($saveNonce, ['backup_bucket_name' => $backupBucket, 'backup_retention_days' => '7', 'backup_scheduled_hour' => '']);
+    // Backup was off in between, so the bucket counts as changed and the
+    // files are mirrored again.
+    $drive('backup', $localized['backupNonce'], ['name' => 'Re-mirror again', 'note' => '']);
+    [$page, , $localized] = $loadPage();
+
     // This site already has verified records pointing at buckets that no
     // longer exist, so this run has real failed copies to report.
     if ((int) ($runRow['files_failed'] ?? 0) > 0) {
@@ -305,7 +325,7 @@ try {
         $file = $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . Tables::objectFiles() . ' WHERE id = %d', $fileId), ARRAY_A);
         $stillLive += $exists($sourceBucket, $file['object_key']) ? 1 : 0;
         $archived += $file['status'] === 'deleted' && $file['archived_at'] !== null
-            && $exists($backupBucket, \NetworkMediaOffload\Support\ObjectKeyGenerator::backupArchive($sourceBucket, $file['archived_at'], $file['object_key'])) ? 1 : 0;
+            && $exists($backupBucket, \NetworkMediaOffload\Support\ObjectKeyGenerator::backupArchive($sourceBucket, $file['archived_at'], (int) $file['id'], $file['object_key'])) ? 1 : 0;
     }
 
     $check($stillLive === 0, 'second upload no longer in the live bucket');

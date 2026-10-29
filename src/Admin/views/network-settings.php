@@ -35,7 +35,6 @@ if (! defined('ABSPATH')) {
         <div class="notice notice-error">
             <p>
                 <?php echo esc_html($backupCheckError); ?>
-                <?php esc_html_e('Backups will fail until this is fixed. Nothing is removed from the live bucket in the meantime.', 'network-media-offload'); ?>
             </p>
         </div>
     <?php endif; ?>

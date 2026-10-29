@@ -35,14 +35,17 @@ final class ObjectKeyGenerator
     }
 
     /**
-     * `<source>/archive/<date>/<key>` holds a file removed from the live
-     * bucket on that date. `$archivedAt` is the row's own `archived_at`
-     * (a `Y-m-d H:i:s` string), so the folder can always be found again
-     * from the database alone.
+     * `<source>/archive/<date>/<row id>/<key>` holds a file removed from
+     * the live bucket on that date. `$archivedAt` is the row's own
+     * `archived_at` (a `Y-m-d H:i:s` string), so the folder can always be
+     * found again from the database alone. The row id is part of the key
+     * because two different versions of one file can share an object key,
+     * and without it the second archive on the same day would overwrite
+     * the first.
      */
-    public static function backupArchive(string $sourceBucket, string $archivedAt, string $objectKey): string
+    public static function backupArchive(string $sourceBucket, string $archivedAt, int $fileId, string $objectKey): string
     {
-        return self::backupArchivePrefix($sourceBucket) . substr($archivedAt, 0, 10) . '/' . $objectKey;
+        return self::backupArchivePrefix($sourceBucket) . substr($archivedAt, 0, 10) . '/' . $fileId . '/' . $objectKey;
     }
 
     public static function backupArchivePrefix(string $sourceBucket): string

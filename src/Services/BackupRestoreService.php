@@ -8,6 +8,7 @@ use NetworkMediaOffload\Persistence\BackupRun;
 use NetworkMediaOffload\Persistence\BackupRunRepository;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Support\NamedLock;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -36,6 +37,10 @@ final class BackupRestoreService
 {
     private const BATCH_SIZE = 25;
     private const TRANSIENT_KEY = 'network_media_offload_backup_restore';
+    private const LOCK_NAME = 'backup_restore';
+    // Renewed on every batch, so a restore whose tab was closed expires
+    // on its own instead of holding the scheduled backup off for a day.
+    private const STATE_TTL = 30 * 60;
 
     public function __construct(
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
@@ -92,7 +97,7 @@ final class BackupRestoreService
     }
 
     /**
-     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool}|string
+     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool, busy: bool}|string
      */
     public function start(string $bucketName, int $runId): array|string
     {
@@ -104,6 +109,12 @@ final class BackupRestoreService
 
         if ($this->runs->findActive() !== null) {
             return __('A backup is running right now. Wait for it to finish, then restore.', 'network-media-offload');
+        }
+
+        // A second start would reset a half-finished restore's progress
+        // (and could change its bucket or restore point under it).
+        if (self::isInProgress()) {
+            return __('A restore is already running. Wait for it to finish or stop it first.', 'network-media-offload');
         }
 
         $preview = $this->preview($bucketName, $runId);
@@ -121,15 +132,43 @@ final class BackupRestoreService
             'failed' => 0,
             'remove_cursor' => 0,
             'restore_cursor' => 0,
-        ], DAY_IN_SECONDS);
+        ], self::STATE_TTL);
 
         return $this->tick() ?? __('The restore could not be started. Try again.', 'network-media-offload');
     }
 
     /**
-     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool}|null
+     * One batch. Serialised by a database lock, with the progress read
+     * under it: two popups (a double click, a second admin) ticking at
+     * once would otherwise each read the same batch and overwrite the
+     * other's counts. A caller that finds it busy does no work and gets
+     * the last saved progress with `busy` set.
+     *
+     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool, busy: bool}|null
      */
     public function tick(): ?array
+    {
+        if (! is_array(get_site_transient(self::TRANSIENT_KEY))) {
+            return null;
+        }
+
+        if (! NamedLock::acquire(self::LOCK_NAME)) {
+            $state = get_site_transient(self::TRANSIENT_KEY);
+
+            return is_array($state) ? self::progress($state, false, true) : null;
+        }
+
+        try {
+            return $this->tickLocked();
+        } finally {
+            NamedLock::release(self::LOCK_NAME);
+        }
+    }
+
+    /**
+     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool, busy: bool}|null
+     */
+    private function tickLocked(): ?array
     {
         $state = get_site_transient(self::TRANSIENT_KEY);
 
@@ -162,14 +201,14 @@ final class BackupRestoreService
         if ($done) {
             delete_site_transient(self::TRANSIENT_KEY);
         } else {
-            set_site_transient(self::TRANSIENT_KEY, $state, DAY_IN_SECONDS);
+            set_site_transient(self::TRANSIENT_KEY, $state, self::STATE_TTL);
         }
 
         return self::progress($state, $done);
     }
 
     /**
-     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool}
+     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool, busy: bool}
      */
     public function stop(): array
     {
@@ -201,9 +240,9 @@ final class BackupRestoreService
 
     /**
      * @param array{total: int, removed: int, restored: int, failed: int} $state
-     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool}
+     * @return array{removed: int, restored: int, failed: int, total: int, remaining: int, done: bool, busy: bool}
      */
-    private static function progress(array $state, bool $done): array
+    private static function progress(array $state, bool $done, bool $busy = false): array
     {
         return [
             'removed' => $state['removed'],
@@ -212,6 +251,7 @@ final class BackupRestoreService
             'total' => $state['total'],
             'remaining' => max(0, $state['total'] - $state['removed'] - $state['restored'] - $state['failed']),
             'done' => $done,
+            'busy' => $busy,
         ];
     }
 }

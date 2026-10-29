@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace NetworkMediaOffload\Services;
 
+use NetworkMediaOffload\Persistence\NetworkSettings;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Storage\ConnectionTestResult;
 use NetworkMediaOffload\Storage\SpacesClient;
-use NetworkMediaOffload\Storage\SpacesEndpoint;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -107,15 +107,13 @@ final class TestConnectionService
      */
     private function checkBackupBucket(string $region, string $accessKey, string $secretKey, string $backupBucketName, array $liveBuckets): ConnectionTestResult
     {
-        if (in_array($backupBucketName, $liveBuckets, true)) {
-            return ConnectionTestResult::failure(sprintf(
-                /* translators: %s: bucket name */
-                __('Backup bucket: "%s" is also used for live files. Backups need their own, separate bucket.', 'network-media-offload'),
-                $backupBucketName
-            ));
+        $conflict = self::liveBucketConflictMessage($backupBucketName, $liveBuckets);
+
+        if ($conflict !== null) {
+            return ConnectionTestResult::failure($conflict);
         }
 
-        $result = (new SpacesClient(SpacesEndpoint::forRegion($region), $region, $accessKey, $secretKey, $backupBucketName))->testConnection();
+        $result = $this->clientFor($region, $accessKey, $secretKey, $backupBucketName)->testConnection();
 
         if ($result->success) {
             return ConnectionTestResult::success(sprintf(
@@ -131,6 +129,39 @@ final class TestConnectionService
             $result->message,
             $region
         ));
+    }
+
+    /**
+     * A backup bucket that is also a live bucket would back nothing up
+     * (its own files are excluded as a source) while still holding
+     * superseded files back from deletion, so it is never accepted.
+     *
+     * @param array<int, string> $liveBuckets
+     */
+    public static function liveBucketConflictMessage(string $backupBucketName, array $liveBuckets): ?string
+    {
+        if ($backupBucketName === '' || ! in_array($backupBucketName, $liveBuckets, true)) {
+            return null;
+        }
+
+        return sprintf(
+            /* translators: %s: bucket name */
+            __('Backup bucket: "%s" is also used for live files. Backups need their own, separate bucket.', 'network-media-offload'),
+            $backupBucketName
+        );
+    }
+
+    /**
+     * Built from explicit values, not the saved settings, since Test
+     * Connection tests whatever is in the form before it is saved. Goes
+     * through `SpacesClient::forBucket()` like every other caller.
+     */
+    private function clientFor(string $region, string $accessKey, string $secretKey, string $bucketName): SpacesClient
+    {
+        return SpacesClient::forBucket(
+            new NetworkSettings(region: $region, accessKey: $accessKey, secretKey: $secretKey),
+            $bucketName
+        );
     }
 
     /**
@@ -172,7 +203,7 @@ final class TestConnectionService
             );
         }
 
-        $client = new SpacesClient(SpacesEndpoint::forRegion($region), $region, $accessKey, $secretKey, $sharedBucketName);
+        $client = $this->clientFor($region, $accessKey, $secretKey, $sharedBucketName);
 
         return $client->testConnection();
     }
@@ -232,7 +263,7 @@ final class TestConnectionService
         $failures = [];
 
         foreach ($bucketNames as $bucketName) {
-            $client = new SpacesClient(SpacesEndpoint::forRegion($region), $region, $accessKey, $secretKey, $bucketName);
+            $client = $this->clientFor($region, $accessKey, $secretKey, $bucketName);
             $result = $client->testConnection();
 
             if (! $result->success) {

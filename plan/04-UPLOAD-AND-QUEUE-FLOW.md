@@ -325,7 +325,7 @@ A network_media_backup_runs row created (status: running)
         ↓
 Repeat in batches of 25, same shape as the queue dispatcher:
   - First, every 'obsolete' file:
-      CopyObject → backup-bucket/{source}/archive/{today}/{key}
+      CopyObject → backup-bucket/{source}/archive/{today}/{row id}/{key}
       ETag matches the recorded MD5 → set archived_at = now,
       delete live copy, mark 'deleted', remove its current/ mirror
   - Then, every 'verified' file with backed_up_at IS NULL:
@@ -348,7 +348,31 @@ retried in an endless loop.
 
 `BackupFileCopier` owns the three per-file operations (mirror, archive,
 bring back); the sweep and the restore both call it, so neither has its
-own copy of how a file moves in or out of the backup bucket.
+own copy of how a file moves in or out of the backup bucket. Rules it
+enforces, from the independent review (`07-OPEN-QUESTIONS.md` #54):
+
+- **An archive record is re-checked before it's trusted.** A row that
+  already has `archived_at` has its archive object looked up and its
+  ETag compared; if it's gone (pruned), differs, or belongs to a backup
+  bucket that has since changed, the file is archived again before the
+  live copy is deleted. `markVerified` also clears `archived_at` and
+  `backed_up_at`, since a row that returns to `verified` has new bytes.
+- **The archive write must succeed before the live delete.** If
+  `archived_at` can't be recorded, a restore could never find the copy,
+  so the live file is left alone.
+- **A key another live row owns is never deleted or overwritten.** Keys
+  come from the file's path, not the row, so a re-uploaded file can share
+  a key with an older row. Archiving the older row then only retires it,
+  and a restore skips bringing it back.
+- **Archive keys include the row id**
+  (`archive/<date>/<row id>/<key>`), so two versions of one file
+  archived on the same day can't overwrite each other.
+- **One request works a sweep or a restore at a time**, via a MySQL
+  `GET_LOCK` (`NamedLock`) that is released automatically if the
+  request dies. A request that finds it busy does no work. A sweep won't
+  start during a restore or the reverse, and a restore's progress
+  expires after 30 idle minutes instead of holding the scheduled backup
+  off for a day.
 
 "Back up now" only appears when no schedule is configured
 (`05-ADMIN-UI.md` §2) — unlike "Process queue now," which is always
@@ -390,7 +414,7 @@ Confirmation with the real counts, and the order rule below
         ↓
 Progress popup: each Query 1 file goes through the sweep's own
 archive-then-delete step; each Query 2 file is copied from its
-archive/<date of archived_at>/ folder back to its key, public-read,
+archive/<date of archived_at>/<row id>/ copy back to its key, public-read,
 ETag checked, row marked 'verified' (archived_at and backed_up_at
 cleared, so the next sweep mirrors it again)
 ```

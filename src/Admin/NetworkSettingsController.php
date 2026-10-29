@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace NetworkMediaOffload\Admin;
 
+use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\NetworkSettings;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
@@ -40,7 +41,8 @@ final class NetworkSettingsController
         private readonly TestConnectionService $testConnectionService = new TestConnectionService(),
         private readonly QueueDrainService $queueDrainService = new QueueDrainService(),
         private readonly BackupSweepService $backupSweepService = new BackupSweepService(),
-        private readonly BackupRestoreService $backupRestoreService = new BackupRestoreService()
+        private readonly BackupRestoreService $backupRestoreService = new BackupRestoreService(),
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository()
     ) {
     }
 
@@ -205,6 +207,19 @@ final class NetworkSettingsController
                 ConfirmableToggle::confirmedFromPost('remove_data_on_uninstall')
             );
 
+        $backupBucketName = sanitize_text_field(wp_unslash($_POST['backup_bucket_name'] ?? ''));
+        $backupError = null;
+
+        // A live bucket is never accepted as the backup bucket: it would
+        // back nothing up while holding replaced files back from
+        // deletion. Backup is left off instead, and the admin told.
+        $conflict = TestConnectionService::liveBucketConflictMessage($backupBucketName, $this->liveBucketNames($sharedBucketName));
+
+        if ($conflict !== null) {
+            $backupBucketName = '';
+            $backupError = $conflict . ' ' . __('Backup was not turned on.', 'network-media-offload');
+        }
+
         $this->networkSettings->save(
             $region,
             $accessKeyInput !== '' ? $accessKeyInput : null,
@@ -214,12 +229,18 @@ final class NetworkSettingsController
             $sharedDeliveryDomain,
             $deleteOnDelete,
             $removeDataOnUninstall,
-            sanitize_text_field(wp_unslash($_POST['backup_bucket_name'] ?? '')),
+            $backupBucketName,
             $this->backupRetentionDaysFromPost(),
             $this->backupScheduledHourFromPost()
         );
 
         $this->saveDedicatedBuckets();
+
+        // A different backup bucket starts empty, so every file has to be
+        // mirrored into it again.
+        if ($backupBucketName !== '' && $backupBucketName !== $current->backupBucketName) {
+            $this->objectFiles->clearBackedUp();
+        }
 
         // Checked after saving (so it sees the new region, credentials,
         // and buckets together), never instead of saving: an unreachable
@@ -229,7 +250,11 @@ final class NetworkSettingsController
         $backupCheck = $this->testConnectionService->checkSavedBackupBucket();
 
         if ($backupCheck !== null && ! $backupCheck->success) {
-            set_site_transient(self::backupCheckTransientKey(), $backupCheck->message, MINUTE_IN_SECONDS * 5);
+            $backupError = $backupCheck->message . ' ' . __('Backups will fail until this is fixed. Nothing is removed from the live bucket in the meantime.', 'network-media-offload');
+        }
+
+        if ($backupError !== null) {
+            set_site_transient(self::backupCheckTransientKey(), $backupError, MINUTE_IN_SECONDS * 5);
         }
 
         // A top-level menu page (registerMenu() below) is served
@@ -304,6 +329,28 @@ final class NetworkSettingsController
     private function requireQueueDrainAjaxCapability(): void
     {
         AjaxGuard::requireCapability('manage_network_options', self::QUEUE_DRAIN_NONCE_ACTION);
+    }
+
+    /**
+     * Every bucket a live file can be in, as submitted by this form:
+     * the shared bucket plus each site's dedicated one (or the saved ones
+     * if the form didn't send any).
+     *
+     * @return array<int, string>
+     */
+    private function liveBucketNames(string $sharedBucketName): array
+    {
+        $dedicated = $this->dedicatedBucketNamesFromPost();
+
+        if ($dedicated === null) {
+            $dedicated = [];
+
+            foreach ($this->siteSettings->getAllForNetwork() as $site) {
+                $dedicated[] = $site->dedicatedBucketName;
+            }
+        }
+
+        return array_values(array_filter([$sharedBucketName, ...array_values($dedicated)], static fn (string $name) => $name !== ''));
     }
 
     private static function backupCheckTransientKey(): string

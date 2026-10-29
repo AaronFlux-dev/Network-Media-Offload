@@ -50,6 +50,12 @@ logged and when.
   bucket, with its own "Retry delete" action.
 
 ### Changed
+- Phase 7: saving a live bucket as the backup bucket is refused (backup
+  stays off, with the reason shown), and changing the backup bucket
+  makes the next backup copy every file into the new one.
+- Phase 7: only one request at a time works a backup or a restore, a
+  backup won't start during a restore (or the reverse), and an abandoned
+  restore no longer holds the scheduled backup off for a day.
 - Phase 7: with a backup bucket configured, files from an edited
   attachment's previous version, and files of a deleted attachment
   (with "also delete from the bucket" on), are no longer removed from
@@ -64,6 +70,14 @@ logged and when.
   views) now has a "Missing" option.
 
 ### Fixed
+- Phase 7, from an independent review before release: a backup could
+  remove a file from the live bucket while trusting an archive copy
+  that no longer existed; two versions of one file archived on the same
+  day could overwrite each other; and a file sharing its bucket path
+  with a newer one could be deleted or overwritten by a backup or
+  restore. Backups now check the archive copy first, archive copies
+  are stored per file, and a path still in use by another file is left
+  alone. Failed backup copies are now logged with the reason.
 - Saving a blank delivery domain now stores "none" instead of an empty
   value. No visible change; found while making sure a blank backup
   schedule can't be saved as midnight.

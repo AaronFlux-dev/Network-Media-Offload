@@ -30,6 +30,14 @@ final class BackupRunRepository
         ));
 
         if ($result !== 1) {
+            // `INSERT IGNORE` also swallows real errors (a missing
+            // table, truncation). "Another run is active" is the normal
+            // reason for no row; anything else is logged so a backup that
+            // never starts isn't silent.
+            if ($this->findActive() === null) {
+                error_log(sprintf('[network-media-offload] Could not start a backup run: %s', $wpdb->last_error ?: 'no active run and no row inserted'));
+            }
+
             return null;
         }
 

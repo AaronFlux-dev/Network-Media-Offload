@@ -203,7 +203,7 @@ try {
     foreach ($objectsFor($v1) as $file) {
         $check($file->status === 'deleted' && $file->archivedAt !== null, "{$file->relativeLocalPath} deleted with archived_at set");
         $check($source->head($file->objectKey) === null, "{$file->relativeLocalPath} gone from the live bucket");
-        $archived = $backup->head(ObjectKeyGenerator::backupArchive($sourceBucket, (string) $file->archivedAt, $file->objectKey));
+        $archived = $backup->head(ObjectKeyGenerator::backupArchive($sourceBucket, (string) $file->archivedAt, $file->id, $file->objectKey));
         $check($archived !== null && $archived['etag'] === $file->etag, "{$file->relativeLocalPath} in archive/<date>/ with matching ETag");
         $check($backup->head(ObjectKeyGenerator::backupCurrent($sourceBucket, $file->objectKey)) === null, "{$file->relativeLocalPath} removed from current/");
     }
@@ -229,7 +229,7 @@ try {
 
     foreach ($objectsFor($v2) as $file) {
         $check($file->status === 'deleted' && $source->head($file->objectKey) === null, "{$file->relativeLocalPath} removed from the live bucket");
-        $check($backup->head(ObjectKeyGenerator::backupArchive($sourceBucket, (string) $file->archivedAt, $file->objectKey)) !== null, "{$file->relativeLocalPath} kept in the archive, not lost");
+        $check($backup->head(ObjectKeyGenerator::backupArchive($sourceBucket, (string) $file->archivedAt, $file->id, $file->objectKey)) !== null, "{$file->relativeLocalPath} kept in the archive, not lost");
     }
 
     $again = $restore->preview($sourceBucket, $run1['run_id']);
@@ -262,6 +262,92 @@ try {
     $check($backup->head($expiredKey) === null, 'archive folder older than retention was pruned');
     $check($backup->head($keepKey) !== null, 'non-date folder under archive/ left alone');
     $wpdb->update(Tables::objectFiles(), ['status' => 'deleted'], ['id' => $missingId]);
+
+    WP_CLI::log('7b. Cases found by the independent code review');
+    $addRaw = static function (string $key, string $content, string $status, ?string $archivedAt = null) use ($wpdb, $source, $sourceBucket, $mediaObjectId, &$tempFiles): int {
+        $path = wp_tempnam('raw');
+        file_put_contents($path, $content);
+        $tempFiles[] = $path;
+        $source->put($key, $path, 'text/plain');
+        $now = current_time('mysql');
+        $wpdb->insert(Tables::objectFiles(), [
+            'media_object_id' => $mediaObjectId, 'revision' => 2, 'relative_local_path' => basename($key) . '-' . uniqid(),
+            'object_key' => $key, 'bucket_name' => $sourceBucket, 'file_role' => 'original', 'mime_type' => 'text/plain',
+            'expected_size' => strlen($content), 'remote_size' => strlen($content), 'etag' => md5($content),
+            'checksum' => md5($content), 'status' => $status, 'archived_at' => $archivedAt,
+            'verified_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+
+        return (int) $wpdb->insert_id;
+    };
+    $archiveKeyOf = static fn (array $r) => ObjectKeyGenerator::backupArchive($sourceBucket, (string) $r['archived_at'], (int) $r['id'], $r['object_key']);
+
+    // A re-uploaded file shares its key with an older, now-obsolete row.
+    $sharedKey = $runTag . 'shared-key.txt';
+    $oldOwner = $addRaw($sharedKey, 'old owner bytes', 'obsolete');
+    $newOwner = $addRaw($sharedKey, 'new owner bytes', 'verified');
+    sleep(1);
+    $runSweep();
+    $head = $source->head($sharedKey);
+    $check($row($oldOwner)['status'] === 'deleted', 'shared key: the older row is retired');
+    $check($head !== null && $head['etag'] === md5('new owner bytes'), 'shared key: the live object, now another row\'s, was not deleted');
+    $check($row($newOwner)['status'] === 'verified', 'shared key: the live row is untouched');
+
+    // Two versions of one file archived on the same day must both survive.
+    $dayKey = $runTag . 'same-day.txt';
+    $dayOne = $addRaw($dayKey, 'version one', 'obsolete');
+    sleep(1);
+    $runSweep();
+    $dayTwo = $addRaw($dayKey, 'version two', 'obsolete');
+    sleep(1);
+    $runSweep();
+    $archiveOne = $backup->head($archiveKeyOf($row($dayOne)));
+    $archiveTwo = $backup->head($archiveKeyOf($row($dayTwo)));
+    $check($archiveOne !== null && $archiveOne['etag'] === md5('version one'), 'same-day archive: the first version is still intact');
+    $check($archiveTwo !== null && $archiveTwo['etag'] === md5('version two'), 'same-day archive: the second version is stored separately');
+
+    // A row remembering an archive copy that doesn't exist is archived again.
+    $staleKey = $runTag . 'stale.txt';
+    $stale = $addRaw($staleKey, 'stale bytes', 'obsolete', '2026-09-01 00:00:00');
+    sleep(1);
+    $runSweep();
+    $staleRow = $row($stale);
+    $staleArchive = $backup->head($archiveKeyOf($staleRow));
+    $check($staleRow['status'] === 'deleted' && $staleRow['archived_at'] !== '2026-09-01 00:00:00', 'stale archived_at: archived again, record refreshed');
+    $check($staleArchive !== null && $staleArchive['etag'] === md5('stale bytes'), 'stale archived_at: the archive copy exists before the live file went');
+    $check($source->head($staleKey) === null, 'stale archived_at: live file removed only after that');
+
+    // A second request must not work a run another request is working.
+    $locked = $runs->start('manual', 'lock test', null);
+    $other = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+    $lockName = 'nmo_' . substr(md5($wpdb->base_prefix . 'backup_sweep'), 0, 24);
+    $check((string) $other->get_var($other->prepare('SELECT GET_LOCK(%s, 0)', $lockName)) === '1', 'lock: a second connection can take the sweep lock');
+    $busy = $sweep->tick();
+    $check($busy !== null && $busy['busy'] === true && $busy['done'] === false && $runs->find($locked->id)->isRunning(), 'lock: a tick while another request holds it does no work');
+    $other->get_var($other->prepare('SELECT RELEASE_LOCK(%s)', $lockName));
+    $free = $sweep->tick();
+
+    for ($i = 0; $free !== null && ! $free['done'] && $i < 100; $i++) {
+        $free = $sweep->tick();
+    }
+
+    $check($free !== null && $free['busy'] === false && $runs->find($locked->id)->isRunning() === false, 'lock: once released, the run continues and finishes');
+
+    // Sweep and restore refuse to start over each other.
+    set_site_transient('network_media_offload_backup_restore', [
+        'bucket' => $sourceBucket, 'restore_point' => '2026-01-01 00:00:00', 'total' => 1, 'removed' => 0,
+        'restored' => 0, 'failed' => 0, 'remove_cursor' => 0, 'restore_cursor' => 0,
+    ], 60);
+    $check(is_string($sweep->start('during restore', null)), 'a backup will not start while a restore is running');
+    $check(is_string($restore->start($sourceBucket, $run1['run_id'])), 'a second restore will not start over a running one');
+    delete_site_transient('network_media_offload_backup_restore');
+
+    // Turning backup off closes a run that was still open.
+    $open = $runs->start('manual', 'left open', null);
+    $saveSettings('');
+    $sweep->runFromCron();
+    $check($runs->find($open->id)->isRunning() === false, 'turning backup off closes a run that was left open');
+    $saveSettings($backupBucket);
 
     WP_CLI::log('8. Cron: a due schedule runs once a day; a later hour waits');
     $currentHour = (int) current_time('G');
