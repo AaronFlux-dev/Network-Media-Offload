@@ -23,6 +23,7 @@
 
 use NetworkMediaOffload\Admin\PushAttachmentController;
 use NetworkMediaOffload\Admin\SiteSettingsController;
+use NetworkMediaOffload\Services\AttachmentAuditor;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -195,7 +196,7 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
     <?php if ($missing !== []) : ?>
         <h2><?php esc_html_e('Missing', 'network-media-offload'); ?></h2>
         <p class="description">
-            <?php esc_html_e('Found by "Audit this site." Either a file is on neither this server, the bucket, nor the backup, or the bucket now holds a different file at its location, which is never overwritten without your confirmation. Running the audit again re-checks these.', 'network-media-offload'); ?>
+            <?php esc_html_e('Found by "Audit this site." Either a file is on neither this server, the bucket, nor the backup, or the bucket now holds a different file at its location, which is never overwritten without your confirmation. Every other file of these attachments is still served from the bucket. Running the audit again re-checks these.', 'network-media-offload'); ?>
         </p>
         <table class="widefat">
             <thead>
@@ -211,14 +212,14 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
                         <td><?php echo esc_html(get_the_title($mediaObject->attachmentId) ?: ('#' . $mediaObject->attachmentId)); ?></td>
                         <td><?php echo esc_html((string) $mediaObject->lastErrorMessage); ?></td>
                         <td>
-                            <?php if ($mediaObject->lastErrorCode === 'different_file') : ?>
+                            <?php if ($mediaObject->lastErrorCode === AttachmentAuditor::REASON_DIFFERENT_FILE) : ?>
                                 <?php if ($networkSettings->hasBackup()) : ?>
                                     <a class="button button-small nmo-restore-from-backup-link"
                                         href="<?php echo esc_url(SiteSettingsController::buildRestoreFromBackupUrl($mediaObject->attachmentId)); ?>">
                                         <?php esc_html_e('Restore from backup', 'network-media-offload'); ?>
                                     </a>
                                 <?php endif; ?>
-                            <?php else : ?>
+                            <?php elseif (SiteSettingsController::canRemoveMissing($mediaObject)) : ?>
                                 <a class="button button-small nmo-remove-missing-link"
                                     href="<?php echo esc_url(SiteSettingsController::buildRemoveMissingUrl($mediaObject->attachmentId)); ?>">
                                     <?php esc_html_e('Remove attachment', 'network-media-offload'); ?>

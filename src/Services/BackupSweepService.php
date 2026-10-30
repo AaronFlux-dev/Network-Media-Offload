@@ -351,25 +351,34 @@ final class BackupSweepService
             $settings->backupBucketName
         ));
 
-        self::recordBackupHistoryReset();
+        self::recordBackupHistoryReset($settings->backupBucketName);
         $this->objectFiles->clearBackedUp();
     }
 
     /**
-     * Restore points before this moment need archive copies that no
-     * longer exist (the backup bucket was emptied or changed), so they
-     * aren't offered.
+     * Restore points made with this backup bucket before this moment need
+     * archive copies that no longer exist (the bucket was emptied), so
+     * they aren't offered. Kept per bucket: another backup bucket's
+     * archives are unaffected.
      */
-    public static function recordBackupHistoryReset(): void
+    public static function recordBackupHistoryReset(string $backupBucket): void
     {
-        update_site_option(self::HISTORY_RESET_OPTION, current_time('mysql'));
+        update_site_option(self::HISTORY_RESET_OPTION, [$backupBucket => current_time('mysql')] + self::historyResets());
     }
 
-    public static function backupHistoryResetAt(): ?string
+    public static function backupHistoryResetAt(string $backupBucket): ?string
     {
-        $value = get_site_option(self::HISTORY_RESET_OPTION, '');
+        return self::historyResets()[$backupBucket] ?? null;
+    }
 
-        return is_string($value) && $value !== '' ? $value : null;
+    /**
+     * @return array<string, string> reset time per backup bucket
+     */
+    private static function historyResets(): array
+    {
+        $value = get_site_option(self::HISTORY_RESET_OPTION, []);
+
+        return is_array($value) ? $value : [];
     }
 
     private function finish(BackupRun $run): void

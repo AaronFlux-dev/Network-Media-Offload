@@ -117,6 +117,11 @@ final class BackupFileCopier
      * If another row still uses the same bucket and key as a live file,
      * the live object is that row's, not this one's, so it is left alone
      * and this row is just retired. See plan/07-OPEN-QUESTIONS.md #53.
+     *
+     * The live object is checked before copying and again before deleting
+     * (Safety Rule 12): only this row's own file is ever archived or
+     * deleted. One that is gone or replaced is retired from its backup
+     * copy, and nothing at the key is touched.
      */
     public function archive(NetworkSettings $settings, MediaObjectFile $file): bool
     {
@@ -127,42 +132,95 @@ final class BackupFileCopier
         }
 
         $backup = $this->client($settings, $settings->backupBucketName);
+        $live = $this->client($settings, $file->bucketName);
 
         try {
-            if (! $this->archiveCopyIsGood($backup, $file)) {
-                $archivedAt = current_time('mysql');
+            $ownFileIsLive = $this->ownFileIsLive($live, $file);
 
-                try {
-                    $etag = $backup->copy(
-                        $file->bucketName,
-                        $file->objectKey,
-                        ObjectKeyGenerator::backupArchive($file->bucketName, $archivedAt, $file->id, $file->objectKey)
-                    );
-                } catch (\Throwable $exception) {
-                    if (SpacesClient::isMissingObject($exception)) {
-                        return $this->retireAlreadyGone($settings, $file);
-                    }
-
-                    throw $exception;
-                }
-
-                // Not recorded means a restore could never find this
-                // copy, so the live file must not be deleted.
-                if (! self::copyMatches($etag, $file) || ! $this->objectFiles->markArchived($file->id, $archivedAt)) {
-                    return false;
-                }
+            if ($ownFileIsLive === null) {
+                return false;
             }
 
-            $this->client($settings, $file->bucketName)->delete($file->objectKey);
+            if ($this->archiveCopyIsGood($backup, $file)) {
+                if ($ownFileIsLive) {
+                    $live->delete($file->objectKey);
+                }
+
+                $this->objectFiles->markDeleted($file->id);
+
+                return $this->dropMirrorCopy($backup, $file);
+            }
+
+            if (! $ownFileIsLive) {
+                return $this->retireAlreadyGone($settings, $file);
+            }
+
+            $archivedAt = current_time('mysql');
+
+            try {
+                $etag = $backup->copy(
+                    $file->bucketName,
+                    $file->objectKey,
+                    ObjectKeyGenerator::backupArchive($file->bucketName, $archivedAt, $file->id, $file->objectKey)
+                );
+            } catch (\Throwable $exception) {
+                // Deleted between the check above and the copy.
+                if (SpacesClient::isMissingObject($exception)) {
+                    return $this->retireAlreadyGone($settings, $file);
+                }
+
+                throw $exception;
+            }
+
+            // Not recorded means a restore could never find this copy,
+            // so the live file must not be deleted.
+            if (! self::copyMatches($etag, $file) || ! $this->objectFiles->markArchived($file->id, $archivedAt)) {
+                return false;
+            }
+
+            $ownFileIsLive = $this->ownFileIsLive($live, $file);
+
+            if ($ownFileIsLive === null) {
+                return false;
+            }
+
+            if ($ownFileIsLive) {
+                $live->delete($file->objectKey);
+            }
+
             $this->objectFiles->markDeleted($file->id);
         } catch (\Throwable $exception) {
             return self::failed('archive', $file, $exception);
         }
 
+        return $this->dropMirrorCopy($backup, $file);
+    }
+
+    /**
+     * Whether the live object at this row's key is this row's own file:
+     * false if it's gone or a different file, null if that can't be told
+     * because the bucket itself can't be found (a HEAD 404 can't tell the
+     * two apart, Safety Rule 12). Other failures throw.
+     */
+    private function ownFileIsLive(SpacesClient $live, MediaObjectFile $file): ?bool
+    {
+        $existing = $live->head($file->objectKey);
+
+        if ($existing !== null) {
+            return self::copyMatches($existing['etag'], $file);
+        }
+
+        return $live->bucketExists() ? false : null;
+    }
+
+    /**
+     * `current/` mirrors what's live; an archived file no longer is.
+     * Best effort: a restore only ever reads `archive/`, so a leftover
+     * mirror copy loses nothing.
+     */
+    private function dropMirrorCopy(SpacesClient $backup, MediaObjectFile $file): bool
+    {
         if ($file->backedUpAt !== null) {
-            // `current/` mirrors what's live; this file no longer is.
-            // Best effort: a restore only ever reads `archive/`, so a
-            // leftover mirror copy loses nothing.
             try {
                 $backup->delete(ObjectKeyGenerator::backupCurrent($file->bucketName, $file->objectKey));
             } catch (\Throwable) {

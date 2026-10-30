@@ -99,6 +99,53 @@ final class RemoveFromLiveBucketTest extends TestCase
         $this->assertSame(['deleted', 'deleted'], array_map(static fn (array $update) => $update['data']['status'], $wpdb->updates));
     }
 
+    public function test_without_backup_a_404_only_counts_as_gone_once_the_bucket_is_confirmed(): void
+    {
+        $wpdb = new FakeWpdb();
+        $GLOBALS['wpdb'] = $wpdb;
+        $calls = [];
+        $handler = new MockHandler();
+        $notFound = static function (CommandInterface $command) use (&$calls) {
+            $calls[] = $command->getName();
+
+            return new \Aws\S3\Exception\S3Exception('Not Found', $command, ['response' => new \GuzzleHttp\Psr7\Response(404)]);
+        };
+
+        // Bucket missing: a HEAD 404 then HeadBucket 404. Nothing retired.
+        $handler->append($notFound, $notFound);
+        $service = $this->serviceWith($handler);
+
+        $this->assertSame(1, $service->removeFromLiveBucket(new NetworkSettings(region: 'nyc3'), [$this->file(1)]));
+        $this->assertSame(['HeadObject', 'HeadBucket'], $calls);
+        $this->assertSame([], $wpdb->updates);
+
+        // Bucket there, file gone: retired without a delete.
+        $calls = [];
+        $handler->append($notFound, static function (CommandInterface $command) use (&$calls) {
+            $calls[] = $command->getName();
+
+            return new Result([]);
+        });
+
+        $this->assertSame(0, $this->serviceWith($handler)->removeFromLiveBucket(new NetworkSettings(region: 'nyc3'), [$this->file(1)]));
+        $this->assertSame(['HeadObject', 'HeadBucket'], $calls);
+        $this->assertSame(['deleted'], array_map(static fn (array $update) => $update['data']['status'], $wpdb->updates));
+    }
+
+    private function serviceWith(MockHandler $handler): DeleteRemoteFilesService
+    {
+        return new DeleteRemoteFilesService(
+            clientFactory: static fn (NetworkSettings $settings, string $bucket) => new SpacesClient(
+                'https://nyc3.digitaloceanspaces.com',
+                'nyc3',
+                'key',
+                'secret',
+                $bucket,
+                ['handler' => $handler]
+            )
+        );
+    }
+
     private function file(int $id, string $bucketName = 'live-bucket'): MediaObjectFile
     {
         return new MediaObjectFile(

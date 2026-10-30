@@ -130,6 +130,7 @@ final class DeleteRemoteFilesService
             }
 
             $client = ($this->clientFactory ?? SpacesClient::forBucket(...))($networkSettings, $bucketName);
+            $bucketFound = null;
 
             foreach ($filesInBucket as $file) {
                 try {
@@ -137,8 +138,15 @@ final class DeleteRemoteFilesService
                     // 12). Gone already, or replaced by a different file
                     // (another row sharing the key, or something this
                     // database doesn't know about): either way there is
-                    // nothing of this row's left to remove.
+                    // nothing of this row's left to remove. A 404 only
+                    // counts as gone once the bucket itself is confirmed.
                     $existing = $client->head($file->objectKey);
+
+                    if ($existing === null && ! ($bucketFound ??= $client->bucketExists())) {
+                        $failures++;
+
+                        continue;
+                    }
 
                     if ($existing !== null && BackupFileCopier::copyMatches($existing['etag'], $file)) {
                         $client->delete($file->objectKey);

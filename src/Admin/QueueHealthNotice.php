@@ -81,7 +81,7 @@ final class QueueHealthNotice
             return;
         }
 
-        $resetAt = BackupSweepService::backupHistoryResetAt();
+        $resetAt = BackupSweepService::backupHistoryResetAt($settings->backupBucketName);
 
         if ($resetAt !== null && strtotime(current_time('mysql')) - strtotime($resetAt) < self::HISTORY_RESET_NOTICE_DAYS * DAY_IN_SECONDS) {
             printf(

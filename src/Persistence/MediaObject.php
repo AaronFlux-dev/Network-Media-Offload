@@ -40,6 +40,17 @@ final class MediaObject
     }
 
     /**
+     * Whether its verified files are served from the bucket. A `missing`
+     * attachment still is: the audit only takes the files it couldn't
+     * find (or found replaced) out of `verified`, so one lost size never
+     * breaks the original and every other size.
+     */
+    public function isServedFromBucket(): bool
+    {
+        return in_array($this->status, ['offloaded', 'missing'], true);
+    }
+
+    /**
      * Whether a manual "Push to bucket" trigger (row action, Grid
      * popup/edit screen button) makes sense for this attachment right
      * now. False once it's `offloaded` (nothing left to push) or

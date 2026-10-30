@@ -274,6 +274,42 @@ differed or added detail:
   "Restore from backup" over real HTTP, including a forged nonce). Both
   passed against `spacestest` and `nmo-test-backup-20261028`.
 
+**Changed after the independent review and browser test (2026-10-30).**
+These replace the matching points above where they differ.
+
+- **One lost size no longer breaks the whole attachment.** A `missing`
+  attachment's verified files are still served from the bucket
+  (`MediaObject::isServedFromBucket()`). Only the files that are lost or
+  replaced leave `verified`, so a replaced file's wrong content isn't
+  served either. A lost size falls back to the original, as before.
+- **No more re-push of the whole attachment.** A file gone from the
+  bucket with no backup copy but still on this server is uploaded again
+  on its own, to its empty key, and verified like a push. The old reset
+  to `local_only` stopped serving every other file and could leave rows
+  `failed` forever. The outcome is now just: different wins, then lost,
+  otherwise ok.
+- **Missing reasons:** `not_found` (the original is gone everywhere),
+  `sizes_lost` (only some sizes; the rest is served, and the message
+  points to Pull then Regenerate), `different_file`. "Remove attachment"
+  is offered only for `not_found`.
+- **Archive checks the live object before copying and before deleting.**
+  A confirmed archive copy no longer licenses deleting whatever is at
+  the key now. A key holding a different file is never copied into the
+  archive or deleted, and the row is retired from its backup copy (A5)
+  instead of failing every backup. A HEAD 404 counts only once the
+  bucket is confirmed, here and in the backup-off delete.
+- **History resets are per backup bucket**, so emptying one backup
+  bucket doesn't hide another's restore points. Runs with no recorded
+  bucket (backup was off at the 1.9.2 upgrade) are matched to the
+  current bucket, the same assumption the backfill makes.
+- **"Push existing media" skips Missing attachments**, matching
+  `MediaObject::canBePushed()`. Found by the browser test.
+- **Browser test:** Part A driven in Chrome (Playwright, the installed
+  Chrome): settings save, upload, Process queue now, Back up now,
+  dashboard deletion then Audit all sites, a different file then
+  Restore from backup with its confirmation, phone width, and no
+  JavaScript errors.
+
 ## 4. Part B: only the owning install changes a bucket (Phase 8)
 
 ### B1. How an install knows who it is

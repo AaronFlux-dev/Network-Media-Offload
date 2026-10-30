@@ -44,15 +44,19 @@ final class BackupFileCopierTest extends TestCase
         $this->handler = new MockHandler();
     }
 
-    public function test_archive_copies_then_deletes_live_then_marks_deleted(): void
+    public function test_archive_checks_live_copies_checks_again_deletes_then_marks_deleted(): void
     {
+        $this->respondMatchingHead();
         $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
+        $this->respondMatchingHead();
         $this->respond([]);
 
         $this->assertTrue($this->copier()->archive($this->settings(), $this->file()));
 
         $this->assertSame([
+            'HeadObject live-bucket sites/7/uploads/2026/09/photo.jpg',
             'CopyObject backup-bucket live-bucket/archive/2026-09-10/42/sites/7/uploads/2026/09/photo.jpg from live-bucket',
+            'HeadObject live-bucket sites/7/uploads/2026/09/photo.jpg',
             'DeleteObject live-bucket sites/7/uploads/2026/09/photo.jpg',
         ], $this->normalizedCalls());
         $this->assertSame(['archived_at' => '2026-09-10 00:00:00'], $this->dataOfUpdate(0, ['archived_at']));
@@ -61,66 +65,117 @@ final class BackupFileCopierTest extends TestCase
 
     public function test_archive_key_is_namespaced_by_source_bucket_date_and_row(): void
     {
+        $this->respondMatchingHead();
         $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
-        $this->respond([]);
 
         $this->copier()->archive($this->settings(), $this->file());
 
-        $this->assertSame('live-bucket/archive/2026-09-10/42/sites/7/uploads/2026/09/photo.jpg', $this->calls[0]['Key']);
-        $this->assertSame('private', $this->calls[0]['ACL']);
+        $this->assertSame('live-bucket/archive/2026-09-10/42/sites/7/uploads/2026/09/photo.jpg', $this->calls[1]['Key']);
+        $this->assertSame('private', $this->calls[1]['ACL']);
     }
 
     public function test_two_rows_sharing_a_key_archive_to_different_keys_on_the_same_day(): void
     {
-        $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
-        $this->respond([]);
-        $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
-        $this->respond([]);
+        foreach ([1, 2] as $row) {
+            $this->respondMatchingHead();
+            $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
+            $this->respondMatchingHead();
+            $this->respond([]);
+        }
 
         $copier = $this->copier();
         $copier->archive($this->settings(), $this->file());
         $copier->archive($this->settings(), $this->file(id: 77));
 
-        $this->assertNotSame($this->calls[0]['Key'], $this->calls[2]['Key']);
-        $this->assertStringContainsString('/42/', $this->calls[0]['Key']);
-        $this->assertStringContainsString('/77/', $this->calls[2]['Key']);
+        $this->assertStringContainsString('/42/', $this->calls[1]['Key']);
+        $this->assertStringContainsString('/77/', $this->calls[5]['Key']);
     }
 
     public function test_archive_does_not_delete_when_the_archive_record_cannot_be_written(): void
     {
         $this->wpdb->updateReturn = false;
+        $this->respondMatchingHead();
         $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
+        $this->respondMatchingHead();
+        $this->respond([]);
 
         $this->assertFalse($this->copier()->archive($this->settings(), $this->file()));
 
-        // Copy only: no DeleteObject, because a restore could never find
-        // an archive copy that isn't recorded.
-        $this->assertSame(['CopyObject'], array_column($this->calls, '@name'));
+        // No DeleteObject: a restore could never find an archive copy
+        // that isn't recorded.
+        $this->assertSame(['HeadObject', 'CopyObject'], array_column($this->calls, '@name'));
+    }
+
+    public function test_archive_never_copies_or_deletes_a_different_file_at_the_key(): void
+    {
+        // Something else is at the key now. Queued so a wrong copy or
+        // delete would succeed and show.
+        $this->respond(['ETag' => '"other-bytes"', 'ContentLength' => 9]);
+        $this->respond([]);                    // HeadBucket backup
+        $this->handler->append(fn (CommandInterface $command) => $this->notFound($command)); // current/
+        $this->respond(['CommonPrefixes' => []]);
+        $this->respond([]);
+
+        $this->assertFalse($this->copier()->archive($this->settings(), $this->file()));
+
+        $this->assertNotContains('CopyObject', array_column($this->calls, '@name'));
+        $this->assertNotContains('DeleteObject', array_column($this->calls, '@name'));
+        // No copy anywhere: marked missing, so it isn't retried forever.
+        $this->assertSame(['status' => 'missing'], $this->dataOfUpdate(0, ['status']));
+    }
+
+    public function test_archive_does_nothing_when_the_live_bucket_cannot_be_found(): void
+    {
+        $this->handler->append(fn (CommandInterface $command) => $this->notFound($command)); // HeadObject
+        $this->handler->append(fn (CommandInterface $command) => $this->notFound($command)); // HeadBucket
+
+        $this->assertFalse($this->copier()->archive($this->settings(), $this->file()));
+
+        $this->assertSame(['HeadObject', 'HeadBucket'], array_column($this->calls, '@name'));
+        $this->assertSame([], $this->wpdb->updates);
+    }
+
+    public function test_a_confirmed_archive_copy_never_licenses_deleting_a_different_file(): void
+    {
+        // Archived earlier, the live delete failed, and since then a
+        // different file was put at the key.
+        $this->respond(['ETag' => '"other-bytes"', 'ContentLength' => 9]);
+        $this->respondMatchingHead();          // archive copy intact
+        $this->respond([]);
+
+        $this->assertTrue($this->copier()->archive($this->settings(), $this->file(archivedAt: '2026-09-09 12:00:00')));
+
+        $this->assertSame(['HeadObject', 'HeadObject'], array_column($this->calls, '@name'));
+        $this->assertSame(['status' => 'deleted'], $this->dataOfUpdate(0, ['status']));
     }
 
     public function test_stale_archived_at_with_a_missing_archive_object_archives_again_before_deleting(): void
     {
         // The row remembers an archive copy, but it's gone (pruned, or
         // the backup bucket was changed).
+        $this->respondMatchingHead();
         $this->handler->append(fn (CommandInterface $command) => $this->notFound($command));
         $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
+        $this->respondMatchingHead();
         $this->respond([]);
 
         $this->assertTrue($this->copier()->archive($this->settings(), $this->file(archivedAt: '2026-08-01 12:00:00')));
 
-        $this->assertSame(['HeadObject', 'CopyObject', 'DeleteObject'], array_column($this->calls, '@name'));
-        $this->assertSame('live-bucket/archive/2026-09-10/42/sites/7/uploads/2026/09/photo.jpg', $this->calls[1]['Key']);
+        $this->assertSame(['HeadObject', 'HeadObject', 'CopyObject', 'HeadObject', 'DeleteObject'], array_column($this->calls, '@name'));
+        $this->assertSame('live-bucket/archive/2026-09-10/42/sites/7/uploads/2026/09/photo.jpg', $this->calls[2]['Key']);
     }
 
     public function test_stale_archived_at_with_different_bytes_archives_again(): void
     {
+        $this->respondMatchingHead();
         $this->respond(['ETag' => '"other-bytes"', 'ContentLength' => 3]);
         $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
+        $this->respondMatchingHead();
         $this->respond([]);
 
         $this->assertTrue($this->copier()->archive($this->settings(), $this->file(archivedAt: '2026-08-01 12:00:00')));
 
-        $this->assertSame(['HeadObject', 'CopyObject', 'DeleteObject'], array_column($this->calls, '@name'));
+        $this->assertSame(['HeadObject', 'HeadObject', 'CopyObject', 'HeadObject', 'DeleteObject'], array_column($this->calls, '@name'));
     }
 
     public function test_archive_leaves_the_live_object_alone_when_another_live_row_owns_the_key(): void
@@ -145,21 +200,23 @@ final class BackupFileCopierTest extends TestCase
 
     public function test_archive_never_deletes_live_copy_when_copy_fails(): void
     {
+        $this->respondMatchingHead();
         $this->handler->append(fn (CommandInterface $command) => $this->failWith($command));
 
         $this->assertFalse($this->copier()->archive($this->settings(), $this->file()));
 
-        $this->assertCount(1, $this->calls);
+        $this->assertSame(['HeadObject', 'CopyObject'], array_column($this->calls, '@name'));
         $this->assertSame([], $this->wpdb->updates);
     }
 
     public function test_archive_never_deletes_live_copy_when_copied_etag_does_not_match(): void
     {
+        $this->respondMatchingHead();
         $this->respond(['CopyObjectResult' => ['ETag' => '"different"']]);
 
         $this->assertFalse($this->copier()->archive($this->settings(), $this->file()));
 
-        $this->assertCount(1, $this->calls);
+        $this->assertSame(['HeadObject', 'CopyObject'], array_column($this->calls, '@name'));
         $this->assertSame([], $this->wpdb->updates);
     }
 
@@ -167,12 +224,14 @@ final class BackupFileCopierTest extends TestCase
     {
         // The recorded archive copy is checked, found intact, and reused
         // instead of copying a second time.
-        $this->respond(['ETag' => '"' . self::MD5 . '"', 'ContentLength' => 1]);
+        $this->respondMatchingHead();
+        $this->respondMatchingHead();
         $this->respond([]);
 
         $this->assertTrue($this->copier()->archive($this->settings(), $this->file(archivedAt: '2026-09-09 12:00:00')));
 
         $this->assertSame([
+            'HeadObject live-bucket sites/7/uploads/2026/09/photo.jpg',
             'HeadObject backup-bucket live-bucket/archive/2026-09-09/42/sites/7/uploads/2026/09/photo.jpg',
             'DeleteObject live-bucket sites/7/uploads/2026/09/photo.jpg',
         ], $this->normalizedCalls());
@@ -181,7 +240,9 @@ final class BackupFileCopierTest extends TestCase
 
     public function test_archive_leaves_row_obsolete_when_live_delete_fails(): void
     {
+        $this->respondMatchingHead();
         $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
+        $this->respondMatchingHead();
         $this->handler->append(fn (CommandInterface $command) => $this->failWith($command));
 
         $this->assertFalse($this->copier()->archive($this->settings(), $this->file()));
@@ -193,13 +254,15 @@ final class BackupFileCopierTest extends TestCase
 
     public function test_archive_removes_the_current_mirror_copy_once_archived(): void
     {
+        $this->respondMatchingHead();
         $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
+        $this->respondMatchingHead();
         $this->respond([]);
         $this->respond([]);
 
         $this->copier()->archive($this->settings(), $this->file(backedUpAt: '2026-09-01 00:00:00'));
 
-        $this->assertSame('DeleteObject backup-bucket live-bucket/current/sites/7/uploads/2026/09/photo.jpg', $this->normalizedCalls()[2]);
+        $this->assertSame('DeleteObject backup-bucket live-bucket/current/sites/7/uploads/2026/09/photo.jpg', $this->normalizedCalls()[4]);
     }
 
     public function test_mirror_checks_the_live_object_then_copies_into_current_and_records_backed_up_at(): void
@@ -287,7 +350,8 @@ final class BackupFileCopierTest extends TestCase
     {
         // The live object is gone (deleted outside the plugin, or this
         // database is older than the bucket and it was archived since).
-        $this->handler->append(fn (CommandInterface $command) => $this->noSuchKey($command));
+        $this->handler->append(fn (CommandInterface $command) => $this->notFound($command)); // live
+        $this->respond([]);                                                         // HeadBucket live
         $this->respond([]);                                                         // HeadBucket backup
         $this->handler->append(fn (CommandInterface $command) => $this->notFound($command)); // current/
         $this->respond(['CommonPrefixes' => [
@@ -298,7 +362,7 @@ final class BackupFileCopierTest extends TestCase
 
         $this->assertTrue($this->copier()->archive($this->settings(), $this->file()));
 
-        $this->assertSame('live-bucket/archive/2026-09-07/42/sites/7/uploads/2026/09/photo.jpg', $this->calls[4]['Key']);
+        $this->assertSame('live-bucket/archive/2026-09-07/42/sites/7/uploads/2026/09/photo.jpg', $this->calls[5]['Key']);
         $this->assertNotContains('DeleteObject', array_column($this->calls, '@name'));
         $this->assertSame(['archived_at' => '2026-09-07 23:59:59'], $this->dataOfUpdate(0, ['archived_at']));
         $this->assertSame(['status' => 'deleted'], $this->dataOfUpdate(1, ['status']));
@@ -306,7 +370,8 @@ final class BackupFileCopierTest extends TestCase
 
     public function test_archive_of_a_file_already_gone_archives_its_mirror_copy(): void
     {
-        $this->handler->append(fn (CommandInterface $command) => $this->noSuchKey($command));
+        $this->handler->append(fn (CommandInterface $command) => $this->notFound($command)); // live
+        $this->respond([]);                    // HeadBucket live
         $this->respond([]);                    // HeadBucket backup
         $this->respondMatchingHead();          // current/ holds it
         $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
@@ -315,16 +380,31 @@ final class BackupFileCopierTest extends TestCase
 
         $this->assertSame(
             'CopyObject backup-bucket live-bucket/archive/2026-09-10/42/sites/7/uploads/2026/09/photo.jpg from backup-bucket',
-            $this->normalizedCalls()[3]
+            $this->normalizedCalls()[4]
         );
         $this->assertSame(['archived_at' => '2026-09-10 00:00:00'], $this->dataOfUpdate(0, ['archived_at']));
         $this->assertSame(['status' => 'deleted'], $this->dataOfUpdate(1, ['status']));
     }
 
+    public function test_archive_of_a_file_deleted_between_the_check_and_the_copy_is_retired_from_its_backup(): void
+    {
+        $this->respondMatchingHead();
+        $this->handler->append(fn (CommandInterface $command) => $this->noSuchKey($command)); // CopyObject
+        $this->respond([]);                    // HeadBucket backup
+        $this->respondMatchingHead();          // current/ holds it
+        $this->respond(['CopyObjectResult' => ['ETag' => '"' . self::MD5 . '"']]);
+
+        $this->assertTrue($this->copier()->archive($this->settings(), $this->file()));
+
+        $this->assertNotContains('DeleteObject', array_column($this->calls, '@name'));
+        $this->assertSame(['status' => 'deleted'], $this->dataOfUpdate(1, ['status']));
+    }
+
     public function test_archive_of_a_file_gone_everywhere_is_marked_missing_and_not_retried(): void
     {
-        $this->handler->append(fn (CommandInterface $command) => $this->noSuchKey($command));
-        $this->respond([]);
+        $this->handler->append(fn (CommandInterface $command) => $this->notFound($command)); // live
+        $this->respond([]);                    // HeadBucket live
+        $this->respond([]);                    // HeadBucket backup
         $this->handler->append(fn (CommandInterface $command) => $this->notFound($command));
         $this->respond(['CommonPrefixes' => []]);
 

@@ -55,7 +55,13 @@ final class NetworkAuditService
         $existing = $this->progress();
 
         if ($existing !== null && ! $existing['done']) {
-            return $existing;
+            return $existing['bucket'] === $bucketName
+                ? $existing
+                : sprintf(
+                    /* translators: %s: bucket name */
+                    __('An audit of the bucket "%s" is still running. Wait for it to finish, then start this one.', 'network-media-offload'),
+                    $existing['bucket']
+                );
         }
 
         if (! in_array($bucketName, $this->buckets(), true)) {

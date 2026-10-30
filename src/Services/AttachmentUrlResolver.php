@@ -546,7 +546,7 @@ final class AttachmentUrlResolver
         $blogId = get_current_blog_id();
         $mediaObject = $this->objects->findByAttachment($blogId, $attachmentId);
 
-        if ($mediaObject === null || ! $mediaObject->isOffloaded()) {
+        if ($mediaObject === null || ! $mediaObject->isServedFromBucket()) {
             return null;
         }
 

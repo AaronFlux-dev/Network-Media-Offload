@@ -101,6 +101,19 @@ logged and when.
 - Phase 7: a replaced or deleted file already gone from the bucket no
   longer fails on every backup forever. It is recorded from its backup
   copy if one exists, or marked missing.
+- Phase 7: an attachment the audit marks Missing because one size is
+  lost keeps serving its original and every other size from the
+  bucket. Only "original lost" offers "Remove attachment".
+- Phase 7: a file gone from the bucket but still on this server is
+  uploaded again on its own by the audit, instead of resetting the
+  whole attachment to "Local only".
+- Phase 7: archiving checks the live object before copying and again
+  before deleting, so a different file put at the key is never deleted
+  or copied into the archive, and such a row no longer fails every
+  backup.
+- Phase 7: a backup bucket found emptied only hides that bucket's
+  restore points. Restore points from before database version 1.9.2
+  are offered again when backup was off during the upgrade.
 - Phase 7: "Push existing media" no longer counts or pushes Missing
   attachments. A push could only fail for them (no local file) or
   collide (a different file at the key), which would have replaced the

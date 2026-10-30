@@ -138,6 +138,11 @@ final class BackupRunRepository
      * first. Other runs aren't offered at all rather than offered and
      * then only partly restorable.
      *
+     * A run with no recorded bucket predates 1.9.2 and wasn't backfilled
+     * because backup was off when the plugin was upgraded. It's taken to
+     * belong to the current bucket, the same assumption the backfill
+     * makes (`Schema::backfillBackupRunBuckets()`).
+     *
      * @return array<int, BackupRun>
      */
     public function findRestorable(string $notBefore, string $backupBucketName): array
@@ -145,7 +150,7 @@ final class BackupRunRepository
         global $wpdb;
 
         $rows = $wpdb->get_results($wpdb->prepare(
-            'SELECT * FROM ' . Tables::backupRuns() . ' WHERE active IS NULL AND completed_at IS NOT NULL AND completed_at >= %s AND backup_bucket_name = %s ORDER BY completed_at DESC',
+            'SELECT * FROM ' . Tables::backupRuns() . " WHERE active IS NULL AND completed_at IS NOT NULL AND completed_at >= %s AND backup_bucket_name IN (%s, '') ORDER BY completed_at DESC",
             $notBefore,
             $backupBucketName
         ), ARRAY_A);

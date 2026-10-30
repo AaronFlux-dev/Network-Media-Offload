@@ -20,8 +20,10 @@
  */
 
 use Aws\S3\S3Client;
+use NetworkMediaOffload\Admin\SiteSettingsController;
 use NetworkMediaOffload\Persistence\BackupRunRepository;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
+use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\Schema;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
@@ -497,6 +499,45 @@ try {
     $check($objectRow($six['object'])['status'] === 'offloaded' && $row($six['files'][0])['status'] === 'verified', 'missing bucket: nothing marked missing');
     $wpdb->update(Tables::objectFiles(), ['status' => 'deleted'], ['id' => $six['files'][0]]);
 
+    // Only a size lost, with no copy anywhere: the rest stays served
+    // from the bucket, and removing the attachment isn't offered.
+    $partial = $newAttachment(['partial', 'partial-150'], false);
+    $sdk->deleteObject(['Bucket' => $sourceBucket, 'Key' => $row($partial['files'][1])['object_key']]);
+    $auditor->audit(1, $partial['attachment']);
+    $partialObject = (new MediaObjectRepository())->findById($partial['object']);
+    $check($partialObject->status === 'missing' && $partialObject->lastErrorCode === AttachmentAuditor::REASON_SIZES_LOST, 'one size lost: attachment missing, reason sizes_lost');
+    $check($row($partial['files'][0])['status'] === 'verified' && $partialObject->isServedFromBucket(), 'one size lost: the original is still verified and served from the bucket');
+    $check(! SiteSettingsController::canRemoveMissing($partialObject), 'one size lost: "Remove attachment" is not offered');
+    $wpdb->update(Tables::objectFiles(), ['status' => 'deleted'], ['media_object_id' => $partial['object']]);
+
+    // Gone from the bucket with no backup copy, but still on this server:
+    // uploaded again from here, just that file.
+    $local = $newAttachment(['on-server', 'on-server-150'], false);
+    $localRow = $row($local['files'][1]);
+    $localPath = trailingslashit(wp_get_upload_dir()['basedir']) . $localRow['relative_local_path'];
+    wp_mkdir_p(dirname($localPath));
+    file_put_contents($localPath, (string) $sdk->getObject(['Bucket' => $sourceBucket, 'Key' => $localRow['object_key']])['Body']);
+    $sdk->deleteObject(['Bucket' => $sourceBucket, 'Key' => $localRow['object_key']]);
+    $auditor->audit(1, $local['attachment']);
+    $check($liveMatches($local['files'][1]) && $publicStatus($localRow['object_key']) === 200, 'on this server only: uploaded again from here, same content, public');
+    $check($objectRow($local['object'])['status'] === 'offloaded', 'on this server only: attachment still offloaded, nothing reset');
+    @unlink($localPath);
+    @rmdir(dirname($localPath));
+    $wpdb->update(Tables::objectFiles(), ['status' => 'deleted'], ['media_object_id' => $local['object']]);
+
+    // An obsolete file whose key now holds a different file: that file is
+    // never copied into the archive or deleted, and the row is retired
+    // from its mirror copy instead of failing every backup.
+    $swapped = $newAttachment(['swapped']);
+    $source->put($row($swapped['files'][0])['object_key'], $intruderPath, 'text/plain');
+    $wpdb->update(Tables::objectFiles(), ['status' => 'obsolete'], ['id' => $swapped['files'][0]]);
+    sleep(1);
+    $swappedRun = $runSweep();
+    $swappedHead = $source->head($row($swapped['files'][0])['object_key']);
+    $check($swappedHead !== null && $swappedHead['etag'] === md5('someone else\'s file'), 'archive of a replaced file: the different file is left in place');
+    $check($row($swapped['files'][0])['status'] === 'deleted' && ($swappedRun['failed'] ?? null) === 0, 'archive of a replaced file: retired from its mirror copy, no failure');
+    $sdk->deleteObject(['Bucket' => $sourceBucket, 'Key' => $row($swapped['files'][0])['object_key']]);
+
     // Mirror never copies a different live file over a good backup copy.
     $seven = $newAttachment(['mirror-guard']);
     $mirrorKey = ObjectKeyGenerator::backupCurrent($sourceBucket, $row($seven['files'][0])['object_key']);
@@ -539,7 +580,8 @@ try {
     }
     sleep(1);
     $resetRun = $runSweep();
-    $check(BackupSweepService::backupHistoryResetAt() !== null, 'emptied backup bucket: detected');
+    $check(BackupSweepService::backupHistoryResetAt($backupBucket) !== null, 'emptied backup bucket: detected');
+    $check(BackupSweepService::backupHistoryResetAt('some-other-backup-bucket') === null, 'emptied backup bucket: recorded for that bucket only');
     $check(($resetRun['mirrored'] ?? 0) > 0 && (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . Tables::objectFiles() . " WHERE status = 'verified' AND backed_up_at IS NULL") === 0, 'emptied backup bucket: every live file mirrored again');
     $check($earlierRuns > 0 && count($restore->restorableRuns()) <= 1, 'emptied backup bucket: earlier restore points no longer offered');
 

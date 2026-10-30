@@ -70,7 +70,7 @@ final class BackupRestoreService
         return $this->runs->findRestorable(
             self::restorableFrom(
                 BackupSweepService::retentionStart(current_time('Y-m-d'), $settings->backupRetentionDays),
-                BackupSweepService::backupHistoryResetAt()
+                BackupSweepService::backupHistoryResetAt($settings->backupBucketName)
             ),
             $settings->backupBucketName
         );

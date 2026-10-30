@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace NetworkMediaOffload\Admin;
 
 use NetworkMediaOffload\Persistence\MediaJobRepository;
+use NetworkMediaOffload\Persistence\MediaObject;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
@@ -377,7 +378,7 @@ final class SiteSettingsController
         // or push since fixed it) is a no-op redirect, never a
         // surprise deletion of something that's since become real
         // again.
-        if ($mediaObject !== null && $mediaObject->status === 'missing') {
+        if ($mediaObject !== null && self::canRemoveMissing($mediaObject)) {
             // Force-deletes rather than trashing: a trashed attachment
             // with no file anywhere, on either side, isn't something
             // restoring from the trash could ever bring back correctly.
@@ -391,6 +392,20 @@ final class SiteSettingsController
             admin_url('upload.php')
         ));
         exit;
+    }
+
+    /**
+     * "Remove attachment" is only for an attachment whose original is gone
+     * everywhere. With only some sizes lost the rest is still served, and
+     * a different file can still be restored from the backup.
+     */
+    public static function canRemoveMissing(MediaObject $mediaObject): bool
+    {
+        return $mediaObject->status === 'missing' && ! in_array(
+            $mediaObject->lastErrorCode,
+            [AttachmentAuditor::REASON_SIZES_LOST, AttachmentAuditor::REASON_DIFFERENT_FILE],
+            true
+        );
     }
 
     /**
@@ -426,7 +441,7 @@ final class SiteSettingsController
 
         // Only for the exact finding this was offered for; a stale link
         // does nothing.
-        if ($mediaObject !== null && $mediaObject->status === 'missing' && $mediaObject->lastErrorCode === 'different_file') {
+        if ($mediaObject !== null && $mediaObject->status === 'missing' && $mediaObject->lastErrorCode === AttachmentAuditor::REASON_DIFFERENT_FILE) {
             $this->attachmentAuditor->restoreFromBackup($blogId, $attachmentId);
         }
 
