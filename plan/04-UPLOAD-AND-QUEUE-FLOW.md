@@ -218,7 +218,10 @@ full reasoning.
 ### Audit this site
 
 Checks every currently-`offloaded` attachment's **main file only**
-(not derivatives — see #47) against both local disk and the bucket:
+(not derivatives — see #47) against both local disk and the bucket.
+Planned for Phase 7 completion: every file by ETag, and recovery from
+the backup bucket instead of `missing` when a backup copy exists. See
+`12-STAGING-AND-DISASTER-RECOVERY.md` Part A.
 
 ```text
 For each offloaded attachment on this site:

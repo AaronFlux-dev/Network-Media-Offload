@@ -75,3 +75,6 @@ For every attachment pushed to the bucket:
   its `CHANGELOG.md` stay accurate throughout development.
 - `09-CODING-STANDARDS.md` — technical identity (namespace, text
   domain, DB prefix) and code-level rules.
+- `12-STAGING-AND-DISASTER-RECOVERY.md` — recovering files from the
+  backup (Phase 7 completion), staging copies and older databases
+  (Phase 8), and the disaster-recovery runbooks.

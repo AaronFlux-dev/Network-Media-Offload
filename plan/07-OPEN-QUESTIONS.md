@@ -2295,4 +2295,61 @@ outside the plugin (a bad bulk delete in the DigitalOcean dashboard, a
 compromised key): those rows stay `verified`, nothing marks them gone,
 and no restore query matches them. The mirror in `current/` holds the
 copies, but nothing uses them. Part of the original reason for this
-phase (`#53`) was exactly that case.
+phase (`#53`) was exactly that case. **Decided (2026-10-30): the audit
+recovers from the backup.** Planned as Phase 7 completion; see #55.
+
+**55. Staging copies, older databases, and recovery from backup: Phase 7
+completion plus a new Phase 8 (2026-10-30).** Raised directly after #54:
+(1) a file deleted outside the plugin can't come back once its local
+copy is gone, even though `current/` holds it, and (2) staging is a copy
+of the live database, credentials and bucket settings included, and it
+is routinely pushed back to live. Decided directly: the design must not
+depend on any one host. It has to work with any staging or backup tool
+(host staging, All-in-One WP Migration, LocalWP, host backups), on the
+one thing they share: a push or restore replaces the database and the
+files.
+The full design, the edge-case list, the runbooks and the tests are in
+`12-STAGING-AND-DISASTER-RECOVERY.md`.
+
+*Phase placement.* Recovery from backup finishes what Phase 7 was for
+(#53's "bad bulk delete" case) and needs nothing from staging handling,
+so it is Phase 7 completion and ships in its own commit first. Install
+ownership is a new concern that touches every bucket write, so it is its
+own phase (8), built on top.
+
+*Approaches considered for staging and rejected:*
+- **The network's domain.** Seen directly on this network: after a push
+  in either direction, subsites come back as subdomains of the main
+  domain until fixed by hand with `wp search-replace`. Cloudways
+  documents the same limit.
+- **`WP_ENVIRONMENT_TYPE` or a `wp-config.php` constant on its own.**
+  Depends on someone setting it on every environment, and some tools
+  copy `wp-config.php` values when creating staging. Kept only as an
+  optional extra input to the fingerprint.
+- **Server hostname.** Can change between requests behind a load
+  balancer.
+- **Comparing "logs" between staging and live directly** (the first
+  suggestion). The two databases are on different servers and can't
+  read each other; the bucket is the only shared thing. Comparing
+  counters alone also misses a quiet live site, and lets whichever side
+  writes first lock the other out. Kept as the sequence number in the
+  bucket marker, alongside an owner fingerprint.
+- **Letting staging push new uploads.** Keys come from the uploads path,
+  so a staging upload can take a key a later live upload needs, which
+  then fails as a collision on live.
+
+*Found while reviewing the plan for this (all handled in `12-STAGING-AND-DISASTER-RECOVERY.md`):*
+three bucket writes with no content check (backup-off delete,
+bring-back, mirror); a 404 from HEAD can't tell a missing file from a
+missing bucket, so the audit could mark a whole site missing; an
+`obsolete` row whose source is gone fails on every sweep forever; a new
+file has a single copy between push and the next backup; an emptied
+backup bucket isn't noticed; lock names collide between two installs on
+one MySQL server.
+
+*Timezone (#54, finding 5), clarified:* the stored times come from each
+subsite's WordPress timezone setting, not the server's clock, so "same
+server" doesn't settle it. Open as D4 in
+`12-STAGING-AND-DISASTER-RECOVERY.md`.
+
+*Open decisions:* D1 to D5 in `12-STAGING-AND-DISASTER-RECOVERY.md` §7.

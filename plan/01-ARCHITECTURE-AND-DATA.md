@@ -337,3 +337,18 @@ point turned out to be no harder than restoring to the most recent one.
   based on purpose, not driven from this plugin's rows: after a site
   database restore, those rows no longer know about archives made after
   the restored date, but those folders still need to expire.
+
+## 7. Planned for Phase 8
+
+Not built yet. Design in `12-STAGING-AND-DISASTER-RECOVERY.md` Part B.
+
+- **`network_media_network_settings.owner_fingerprint`**: the install
+  that owns this network's buckets. A database copied to another server
+  keeps this value but computes a different fingerprint, which is how it
+  knows it is a copy.
+- **New table `network_media_bucket_state`**: one row per bucket name,
+  with the sequence this database last wrote to that bucket's marker,
+  `behind_since`, and `reconcile_started_at`.
+- **Outside the database:** a private `.network-media-offload/owner.json`
+  object in each bucket the plugin writes to (owner fingerprint, label,
+  sequence, last write time).

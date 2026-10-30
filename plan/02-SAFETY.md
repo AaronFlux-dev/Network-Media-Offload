@@ -74,3 +74,18 @@ it is.
     correct `offloaded` status into a permanent, unrecoverable
     `Failed` with no bucket-side problem at all. See
     `07-OPEN-QUESTIONS.md` #38.
+
+12. **Check the object, not just the record, before deleting or
+    overwriting it.** A record can be out of date (a restored database,
+    a file changed outside the plugin), so any delete or overwrite in a
+    bucket first confirms the object there is the one the record
+    describes (same ETag). If it isn't, leave it alone and report it.
+    Before treating a 404 as "missing", confirm the bucket itself is
+    reachable. Planned with Phase 7 completion; see
+    `12-STAGING-AND-DISASTER-RECOVERY.md` A5.
+
+13. **Only the owning install changes a bucket.** A copy of the
+    database (staging, a local copy) never writes to a bucket. The owner,
+    running on a database older than the bucket, never deletes from it
+    until an audit has reconciled the two. Planned for Phase 8; see
+    `12-STAGING-AND-DISASTER-RECOVERY.md` Part B.

@@ -1,6 +1,6 @@
 # Roadmap
 
-Seven phases. Each one produces something you can actually click on and
+Eight phases. Each one produces something you can actually click on and
 see working before moving to the next.
 
 ## Phase 1 — Foundation + connection
@@ -249,6 +249,65 @@ bucket's past run and restore it from a real admin screen, not a
 runbook alone — understanding that this restores the bucket only, paired
 by the admin with their own separate site/database restore for the same
 point in time, run after it.
+
+### Phase 7 completion: recovery from backup (planned)
+
+The built Phase 7 can only undo removals the plugin made itself. A file
+lost from the live bucket outside the plugin, with no local copy, is
+still marked Missing even though the backup holds it. Full design in
+`12-STAGING-AND-DISASTER-RECOVERY.md` Part A. Ships as its own commit,
+before Phase 8.
+
+- The audit checks every current-revision file (not only the main file)
+  by size and ETag. It confirms the bucket is reachable before treating
+  a 404 as missing, and re-checks attachments already marked missing.
+- A file missing from the live bucket with no local copy is copied back
+  from `current/` or, failing that, from any `archive/` folder within
+  retention, verified by ETag, and only into an empty key.
+- A different file at a key is never overwritten automatically. It is
+  reported, with a confirmed per-attachment **Restore from backup**.
+- **Audit all sites using this bucket** on the network screen, which is
+  also the "recover a whole bucket" action.
+- Hardening: mirror checks its source first; archive resolves a source
+  that is already gone instead of failing forever; bring-back and the
+  backup-off delete check the object before acting; an emptied backup
+  bucket is detected.
+- With backup configured, local copies are removed only after the file
+  is also mirrored (decision D1).
+
+Exit condition: deleting any offloaded file (or a whole bucket's
+contents) outside the plugin, on a site with local copies removed, is
+fully repaired by one audit, and no audit, sweep or restore ever
+overwrites or deletes an object whose content doesn't match the row it
+acts for.
+
+## Phase 8 — Install ownership: staging copies and older databases (planned)
+
+A copy of the database (staging from any host or tool, a backup plugin
+import, a LocalWP pull) carries the
+credentials and bucket settings, so today it can push, delete, back up
+and restore against the live buckets. Live itself, after its database is
+replaced by an older one (a staging push, a server backup restore), acts
+on records that no longer match the bucket. Full design in
+`12-STAGING-AND-DISASTER-RECOVERY.md` Part B. See
+`07-OPEN-QUESTIONS.md` #55.
+
+- An install fingerprint from `wp-config.php` values (never the
+  database), and an owner recorded both in the database and in a private
+  marker object in each bucket.
+- A per-bucket sequence number, so a database older than the bucket is
+  detected.
+- Five states (owner current, owner behind, copy, unclaimed, conflict),
+  each with a fixed list of allowed actions, enforced before work starts
+  and again inside `SpacesClient`'s write methods.
+- Claim, take over, and "mark this database as current" after a
+  reconciliation audit.
+
+Exit condition: a copy of the database makes no bucket writes from any
+entry point. Live with an older database keeps serving and pushing but
+pauses deletes, backups and restores until an audit reconciles it. Every
+walkthrough in `12-STAGING-AND-DISASTER-RECOVERY.md` §4 B7 passes against
+the test buckets.
 
 ## What's still deliberately not in this roadmap
 
