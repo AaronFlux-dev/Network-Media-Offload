@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace NetworkMediaOffload\Admin;
 
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
+use NetworkMediaOffload\Services\BucketOwnership;
+
 if (! defined('ABSPATH')) {
     exit;
 }
@@ -28,5 +32,21 @@ final class AjaxGuard
         }
 
         check_ajax_referer($nonceAction);
+    }
+
+    /**
+     * For a site action that queues bucket writes (push, retry, audit):
+     * refused up front on an install that may not write to the site's
+     * bucket, instead of queueing jobs that only wait. Safety Rule 13.
+     */
+    public static function requireBucketWritesForSite(int $blogId): void
+    {
+        $settings = (new NetworkSettingsRepository())->get();
+        $bucket = $settings->bucketNameForSite((new SiteSettingsRepository())->get($blogId));
+        $refusal = $bucket !== '' ? BucketOwnership::instance()->refusal($bucket, false) : null;
+
+        if ($refusal !== null) {
+            wp_send_json_error(['message' => $refusal]);
+        }
     }
 }

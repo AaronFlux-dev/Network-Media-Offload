@@ -16,6 +16,9 @@
  * @var array<int, string> $auditableBuckets
  * @var bool $justUpdated
  * @var string|null $backupCheckError
+ * @var array<string, mixed> $ownership
+ * @var bool $settingsReadOnly
+ * @var array<int, string> $domainWarnings
  */
 
 if (! defined('ABSPATH')) {
@@ -40,9 +43,18 @@ if (! defined('ABSPATH')) {
         </div>
     <?php endif; ?>
 
+    <?php foreach ($domainWarnings as $domainWarning) : ?>
+        <div class="notice notice-warning">
+            <p><?php echo esc_html($domainWarning); ?></p>
+        </div>
+    <?php endforeach; ?>
+
+    <?php require __DIR__ . '/ownership.php'; ?>
+
     <form method="post" action="<?php echo esc_url(network_admin_url('edit.php?action=' . $pageSlug)); ?>" id="nmo-settings-form">
         <input type="hidden" name="action" value="<?php echo esc_attr($pageSlug); ?>">
         <?php wp_nonce_field($saveNonceAction); ?>
+        <fieldset class="nmo-settings-fields" <?php disabled($settingsReadOnly); ?>>
 
         <h2><?php esc_html_e('DigitalOcean Spaces connection', 'network-media-offload'); ?></h2>
 
@@ -260,6 +272,7 @@ if (! defined('ABSPATH')) {
         </table>
 
         <?php submit_button(__('Save Changes', 'network-media-offload')); ?>
+        </fieldset>
     </form>
 
     <h2><?php esc_html_e('Queue', 'network-media-offload'); ?></h2>

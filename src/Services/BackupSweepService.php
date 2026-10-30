@@ -72,6 +72,12 @@ final class BackupSweepService
             return __('A restore is running right now. Wait for it to finish, then run a backup.', 'network-media-offload');
         }
 
+        $refusal = $this->ownershipRefusal($settings);
+
+        if ($refusal !== null) {
+            return $refusal;
+        }
+
         $this->runs->start('manual', $name !== '' ? $name : __('Manual backup', 'network-media-offload'), $note, $settings->backupBucketName);
 
         return $this->tick() ?? __('The backup could not be started. Try again.', 'network-media-offload');
@@ -126,6 +132,14 @@ final class BackupSweepService
             $this->finish($run);
 
             return $this->progress($run->id, true);
+        }
+
+        // The sweep archives and deletes, so it pauses (the run stays
+        // open) while this install may not delete from the backup bucket
+        // or any live bucket: a copy, or a database older than a bucket.
+        // `SpacesClient` refuses those deletes anyway. Safety Rule 13.
+        if ($this->ownershipRefusal($settings) !== null) {
+            return $this->progress($run->id, false, true);
         }
 
         $cursorKey = self::CURSOR_TRANSIENT_PREFIX . $run->id;
@@ -215,7 +229,7 @@ final class BackupSweepService
             return;
         }
 
-        if (BackupRestoreService::isInProgress()) {
+        if (BackupRestoreService::isInProgress() || $this->ownershipRefusal($settings) !== null) {
             return;
         }
 
@@ -238,6 +252,15 @@ final class BackupSweepService
         do {
             $progress = $this->tick();
         } while ($progress !== null && ! $progress['done'] && ! $progress['busy'] && microtime(true) < $deadline);
+    }
+
+    /**
+     * Why this install may not run a backup now: it deletes from the
+     * backup bucket and from every live bucket holding tracked files.
+     */
+    private function ownershipRefusal(NetworkSettings $settings): ?string
+    {
+        return BucketOwnership::instance()->firstRefusal([$settings->backupBucketName, ...$this->objectFiles->bucketsInUse()], true);
     }
 
     public static function isScheduleDue(?int $scheduledHour, int $currentHour, bool $alreadyRanToday): bool

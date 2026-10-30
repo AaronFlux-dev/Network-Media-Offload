@@ -9,6 +9,7 @@ use NetworkMediaOffload\Admin\LocalCleanupBulkActionController;
 use NetworkMediaOffload\Admin\MediaLibraryStatusFilter;
 use NetworkMediaOffload\Admin\NetworkSettingsController;
 use NetworkMediaOffload\Admin\NewSiteNotice;
+use NetworkMediaOffload\Admin\OwnershipController;
 use NetworkMediaOffload\Admin\PushAttachmentController;
 use NetworkMediaOffload\Admin\QueueHealthNotice;
 use NetworkMediaOffload\Admin\SiteSettingsController;
@@ -17,6 +18,7 @@ use NetworkMediaOffload\Queue\JobDispatcher;
 use NetworkMediaOffload\Services\AttachmentEditedSubscriber;
 use NetworkMediaOffload\Services\AttachmentUrlResolver;
 use NetworkMediaOffload\Services\BackupSweepService;
+use NetworkMediaOffload\Services\BucketOwnership;
 use NetworkMediaOffload\Services\DeleteAttachmentSubscriber;
 use NetworkMediaOffload\Services\NewAttachmentSubscriber;
 use NetworkMediaOffload\Services\SiteDeletedSubscriber;
@@ -32,6 +34,9 @@ final class Plugin
     // so a long backup never eats into the queue dispatcher's time.
     private const BACKUP_CRON_HOOK = 'network_media_offload_backup_sweep';
     private const CRON_SCHEDULE = 'network_media_offload_five_minutes';
+    // Phase 8: reads every bucket's ownership marker once an hour, so a
+    // database that went behind is flagged even if nothing writes.
+    private const OWNER_CHECK_CRON_HOOK = 'network_media_offload_owner_check';
 
     private static ?Plugin $instance = null;
 
@@ -53,6 +58,7 @@ final class Plugin
     {
         wp_clear_scheduled_hook(self::CRON_HOOK);
         wp_clear_scheduled_hook(self::BACKUP_CRON_HOOK);
+        wp_clear_scheduled_hook(self::OWNER_CHECK_CRON_HOOK);
     }
 
     public function boot(): void
@@ -82,16 +88,27 @@ final class Plugin
         (new SiteSettingsController())->register();
         (new SiteDeletedSubscriber())->register();
         (new NewSiteNotice())->register();
+        (new OwnershipController())->register();
 
         add_filter('cron_schedules', [self::class, 'registerCronSchedule']); // phpcs:ignore WordPress.WP.CronInterval
         add_action(self::CRON_HOOK, [self::class, 'dispatchQueue']);
         add_action(self::BACKUP_CRON_HOOK, [self::class, 'runBackupSweep']);
+        add_action(self::OWNER_CHECK_CRON_HOOK, [self::class, 'checkBucketOwnership']);
 
         foreach ([self::CRON_HOOK, self::BACKUP_CRON_HOOK] as $hook) {
             if (! wp_next_scheduled($hook)) {
                 wp_schedule_event(time(), self::CRON_SCHEDULE, $hook);
             }
         }
+
+        if (! wp_next_scheduled(self::OWNER_CHECK_CRON_HOOK)) {
+            wp_schedule_event(time(), 'hourly', self::OWNER_CHECK_CRON_HOOK);
+        }
+    }
+
+    public static function checkBucketOwnership(): void
+    {
+        BucketOwnership::instance()->checkAll();
     }
 
     /**

@@ -69,6 +69,13 @@ $check = static function (bool $condition, string $label) use (&$failures): void
 
 $settingsSnapshot = $wpdb->get_row('SELECT * FROM ' . Tables::networkSettings() . ' LIMIT 1', ARRAY_A);
 $historyResetSnapshot = get_site_option('network_media_offload_backup_history_reset_at', null);
+// Writing to the test buckets raises their ownership sequence (Phase 8);
+// put this database's record of that back afterwards.
+$bucketStateSnapshot = $wpdb->get_results('SELECT * FROM ' . Tables::bucketState(), ARRAY_A);
+
+if (\NetworkMediaOffload\Services\BucketOwnership::instance()->installState() !== \NetworkMediaOffload\Services\BucketOwnership::OWNER) {
+    WP_CLI::error('This site has not claimed its buckets (Network Media Offload network screen), so it writes nothing to them.');
+}
 $attachmentIds = [];
 $tempFiles = [];
 
@@ -445,6 +452,12 @@ try {
         delete_site_option('network_media_offload_backup_history_reset_at');
     } else {
         update_site_option('network_media_offload_backup_history_reset_at', $historyResetSnapshot);
+    }
+
+    $wpdb->query('DELETE FROM ' . Tables::bucketState());
+
+    foreach ($bucketStateSnapshot as $stateRow) {
+        $wpdb->insert(Tables::bucketState(), $stateRow);
     }
 
     // Both buckets were verified empty at the start, so everything in

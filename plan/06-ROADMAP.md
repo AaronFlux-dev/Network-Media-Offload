@@ -281,7 +281,12 @@ fully repaired by one audit, and no audit, sweep or restore ever
 overwrites or deletes an object whose content doesn't match the row it
 acts for.
 
-## Phase 8 — Install ownership: staging copies and older databases (planned)
+## Phase 8 — Install ownership: staging copies and older databases (built)
+
+Built 2026-10-30; see `12-STAGING-AND-DISASTER-RECOVERY.md` B10 for
+where the build differed from this plan. The exit condition below is
+covered by `tests/Integration/ownership-e2e.php` and the browser test
+(`tests/Browser/`).
 
 A copy of the database (staging from any host or tool, a backup plugin
 import, a LocalWP pull) carries the

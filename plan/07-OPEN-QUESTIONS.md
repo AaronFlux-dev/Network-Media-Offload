@@ -2366,3 +2366,25 @@ the current one. Found while extending
 runs after exactly such a switch. The lock-name collision between two
 installs on one MySQL server belongs with Part B (E1), where the
 install fingerprint it needs is introduced.
+
+*Part A review and browser test (2026-10-30).* An independent review
+found that one lost size marked the whole attachment Missing and stopped
+it being served, that the re-push path could leave rows `failed`
+forever, that an archive with a confirmed copy deleted whatever was at
+the key without checking it, that a key holding a different file failed
+every backup forever, and that history resets were global. Driving the
+screens in Chrome found "Push existing media" counting Missing
+attachments. All fixed; see `12-STAGING-AND-DISASTER-RECOVERY.md` A8.
+
+*Decisions (2026-10-30):* D2, D3 and D5 as recommended. D4: every
+production subsite uses the same WordPress timezone, so nothing changes.
+
+*Part B built (2026-10-30).* As planned, with the differences recorded
+in `12-STAGING-AND-DISASTER-RECOVERY.md` B10. Found while testing it:
+- The network screen re-read every bucket's marker four times per load
+  (about 16 bucket requests). Markers are now read once per request.
+- The backup sweep checked only the backup bucket, so it ran while a
+  live bucket was behind; it now checks every bucket it deletes from.
+- Loading the network screen on an unclaimed database whose buckets
+  already name this install adopts it silently, as B6 intends; the
+  browser test checks both that and a real claim.

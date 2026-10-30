@@ -346,17 +346,23 @@ A network option, `network_media_offload_backup_history_reset_at`,
 records when the backup bucket was last found emptied. Restore points
 before it aren't offered.
 
-## 7. Planned for Phase 8
+## 7. Phase 8: install ownership (database version 1.10.0)
 
-Not built yet. Design in `12-STAGING-AND-DISASTER-RECOVERY.md` Part B.
+Design in `12-STAGING-AND-DISASTER-RECOVERY.md` Part B; as built in B10.
 
 - **`network_media_network_settings.owner_fingerprint`**: the install
   that owns this network's buckets. A database copied to another server
   keeps this value but computes a different fingerprint, which is how it
-  knows it is a copy.
-- **New table `network_media_bucket_state`**: one row per bucket name,
-  with the sequence this database last wrote to that bucket's marker,
-  `behind_since`, and `reconcile_started_at`.
+  knows it is a copy. Written only by claim, adoption and take-over
+  (`NetworkSettingsRepository::saveOwnerFingerprint()`), never by the
+  settings form.
+- **Table `network_media_bucket_state`**: one row per bucket name, with
+  `sequence` (the last marker sequence this database wrote),
+  `behind_since`, `audit_started_at`, and what the marker said when last
+  read (`conflict_label`, `marker_written_at`, `marker_lost_at`,
+  `checked_at`) so screens and notices need no bucket call.
 - **Outside the database:** a private `.network-media-offload/owner.json`
   object in each bucket the plugin writes to (owner fingerprint, label,
-  sequence, last write time).
+  sequence, last write time, UTC).
+- **Hourly cron** `network_media_offload_owner_check` reads every
+  marker and records what it says. It never writes to a bucket.

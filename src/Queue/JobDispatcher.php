@@ -7,12 +7,18 @@ namespace NetworkMediaOffload\Queue;
 use NetworkMediaOffload\Persistence\MediaJob;
 use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\MediaObject;
+use NetworkMediaOffload\Persistence\MediaObjectFile;
+use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Services\AttachmentAuditor;
+use NetworkMediaOffload\Services\BucketOwnership;
 use NetworkMediaOffload\Services\DeleteRemoteFilesService;
 use NetworkMediaOffload\Services\LocalCopyRemover;
 use NetworkMediaOffload\Services\PullAttachmentService;
 use NetworkMediaOffload\Services\PushAttachmentService;
+use NetworkMediaOffload\Services\PushResult;
 use NetworkMediaOffload\Services\RegenerateDerivativesService;
 
 if (! defined('ABSPATH')) {
@@ -33,6 +39,17 @@ if (! defined('ABSPATH')) {
  */
 final class JobDispatcher
 {
+    /**
+     * Job types that never write to a bucket: the only ones a copy of the
+     * database runs (plan/12-STAGING-AND-DISASTER-RECOVERY.md B5).
+     * Regenerating only queues a push of its own.
+     */
+    public const LOCAL_JOB_TYPES = ['remove_local_copy', 'pull_attachment', 'regenerate_derivatives'];
+
+    // A job this install may not run right now waits for the next cron
+    // visit instead of being claimed again at once.
+    private const OWNER_WAIT_SECONDS = 5 * 60;
+
     public function __construct(
         private readonly MediaJobRepository $jobs = new MediaJobRepository(),
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
@@ -41,7 +58,11 @@ final class JobDispatcher
         private readonly DeleteRemoteFilesService $deleteRemoteFilesService = new DeleteRemoteFilesService(),
         private readonly AttachmentAuditor $attachmentAuditor = new AttachmentAuditor(),
         private readonly PullAttachmentService $pullAttachmentService = new PullAttachmentService(),
-        private readonly RegenerateDerivativesService $regenerateDerivativesService = new RegenerateDerivativesService()
+        private readonly RegenerateDerivativesService $regenerateDerivativesService = new RegenerateDerivativesService(),
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository(),
+        private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
+        private readonly SiteSettingsRepository $siteSettings = new SiteSettingsRepository(),
+        private readonly ?BucketOwnership $ownership = null
     ) {
     }
 
@@ -58,7 +79,10 @@ final class JobDispatcher
         $batchSize = (int) apply_filters('network_media_offload_batch_size', 5);
         $maxAttempts = (int) apply_filters('network_media_offload_max_attempts', 3);
 
-        $batch = $this->jobs->claimBatch($batchSize);
+        $batch = $this->jobs->claimBatch(
+            $batchSize,
+            $this->ownership()->installState() === BucketOwnership::OWNER ? null : self::LOCAL_JOB_TYPES
+        );
 
         foreach ($batch as $job) {
             $this->processJob($job, $maxAttempts);
@@ -73,6 +97,18 @@ final class JobDispatcher
 
         if ($mediaObject === null || self::isStale($job, $mediaObject)) {
             $this->jobs->markStale($job->id);
+
+            return;
+        }
+
+        $blockedBucket = $this->blockedBucket($job, $mediaObject);
+
+        if ($blockedBucket !== null) {
+            $this->jobs->release($job->id, (string) $job->lockToken, self::OWNER_WAIT_SECONDS, sprintf(
+                /* translators: %s: bucket name */
+                __('Waiting: this install may not change the bucket "%s" right now. See the Network Media Offload network screen.', 'network-media-offload'),
+                $blockedBucket
+            ));
 
             return;
         }
@@ -282,6 +318,15 @@ final class JobDispatcher
             return;
         }
 
+        // Ownership changed between the check before this job and the
+        // push itself: wait, never fail (Safety Rule 13).
+        if ($result->errorCode === PushResult::NOT_OWNER) {
+            $this->objects->markQueued($mediaObject->id);
+            $this->jobs->release($job->id, (string) $job->lockToken, self::OWNER_WAIT_SECONDS, $result->message);
+
+            return;
+        }
+
         // PushAttachmentService only marks the object failed itself
         // on a file-level failure — several of its earlier validation
         // checks (site disabled, not configured, no local file) return
@@ -303,6 +348,49 @@ final class JobDispatcher
             $result->errorCode ?? 'push_failed',
             $result->message
         );
+    }
+
+    /**
+     * The bucket this job would change that this install may not change
+     * right now (Safety Rule 13), or null. Checked before the job starts,
+     * so it waits instead of failing; `SpacesClient` refuses the write
+     * itself anyway.
+     */
+    private function blockedBucket(MediaJob $job, MediaObject $mediaObject): ?string
+    {
+        if (in_array($job->jobType, self::LOCAL_JOB_TYPES, true)) {
+            return null;
+        }
+
+        $settings = $this->networkSettings->get();
+
+        if ($job->jobType === 'audit_attachment') {
+            $buckets = array_map(
+                static fn (MediaObjectFile $file) => $file->bucketName,
+                $this->objectFiles->getTrackedForRevision($mediaObject->id, $mediaObject->currentRevision)
+            );
+            $deletes = false;
+        } elseif ($job->jobType === 'delete_remote_files') {
+            $buckets = array_map(static fn (MediaObjectFile $file) => $file->bucketName, $this->objectFiles->getAllVerifiedForObject($mediaObject->id));
+            // With backup on, files are only marked for the sweep.
+            $deletes = ! $settings->hasBackup();
+        } else {
+            $buckets = [$settings->bucketNameForSite($this->siteSettings->get($job->blogId))];
+            $deletes = false;
+        }
+
+        foreach (array_unique(array_filter($buckets, static fn (string $name) => $name !== '')) as $bucket) {
+            if ($this->ownership()->isBlocked($bucket, $deletes)) {
+                return $bucket;
+            }
+        }
+
+        return null;
+    }
+
+    private function ownership(): BucketOwnership
+    {
+        return $this->ownership ?? BucketOwnership::instance();
     }
 
     /**

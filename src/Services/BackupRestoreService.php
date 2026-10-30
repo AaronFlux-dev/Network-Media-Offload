@@ -133,6 +133,15 @@ final class BackupRestoreService
             return __('A restore is already running. Wait for it to finish or stop it first.', 'network-media-offload');
         }
 
+        // A restore removes files from the live bucket and archives them,
+        // so it needs this install to be the current owner of both.
+        // Safety Rule 13.
+        $refusal = BucketOwnership::instance()->firstRefusal([$bucketName, $settings->backupBucketName], true);
+
+        if ($refusal !== null) {
+            return $refusal;
+        }
+
         $preview = $this->preview($bucketName, $runId);
 
         if (is_string($preview)) {

@@ -31,12 +31,14 @@ use NetworkMediaOffload\Persistence\Tables;
 use NetworkMediaOffload\Services\AttachmentAuditor;
 use NetworkMediaOffload\Services\BackupRestoreService;
 use NetworkMediaOffload\Services\BackupSweepService;
+use NetworkMediaOffload\Services\BucketOwnership;
 use NetworkMediaOffload\Services\DeleteRemoteFilesService;
 use NetworkMediaOffload\Services\LocalCopyRemover;
 use NetworkMediaOffload\Services\NetworkAuditService;
 use NetworkMediaOffload\Storage\DeliveryUrl;
 use NetworkMediaOffload\Storage\SpacesClient;
 use NetworkMediaOffload\Storage\SpacesEndpoint;
+use NetworkMediaOffload\Support\InstallFingerprint;
 use NetworkMediaOffload\Support\ObjectKeyGenerator;
 
 if (! defined('WP_CLI') || ! WP_CLI) {
@@ -109,6 +111,12 @@ try {
         $settingsRepo->save($real->region, $real->accessKey, $real->secretKey, 'shared', $sourceBucket, null, false, false, $backup, 30, null);
     };
     $saveSettings($backupBucket);
+
+    // The throwaway tables are their own install (the table prefix is
+    // part of the fingerprint), and a new install changes no bucket until
+    // it is claimed (Phase 8).
+    BucketOwnership::reset();
+    BucketOwnership::instance()->claim();
 
     $settings = $settingsRepo->get();
     $source = SpacesClient::forBucket($settings, $sourceBucket);
@@ -332,7 +340,7 @@ try {
     // A second request must not work a run another request is working.
     $locked = $runs->start('manual', 'lock test', null, $backupBucket);
     $other = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
-    $lockName = 'nmo_' . substr(md5($wpdb->base_prefix . 'backup_sweep'), 0, 24);
+    $lockName = 'nmo_' . substr(md5(InstallFingerprint::compute() . 'backup_sweep'), 0, 24);
     $check((string) $other->get_var($other->prepare('SELECT GET_LOCK(%s, 0)', $lockName)) === '1', 'lock: a second connection can take the sweep lock');
     $busy = $sweep->tick();
     $check($busy !== null && $busy['busy'] === true && $busy['done'] === false && $runs->find($locked->id)->isRunning(), 'lock: a tick while another request holds it does no work');
@@ -608,6 +616,8 @@ try {
     foreach ([[$sourceBucket, 'nmo-e2e/'], [$backupBucket, $sourceBucket . '/']] as [$bucket, $prefix]) {
         try {
             $sdk->deleteMatchingObjects($bucket, $prefix);
+            // The throwaway install's ownership marker (Phase 8).
+            $sdk->deleteObject(['Bucket' => $bucket, 'Key' => \NetworkMediaOffload\Storage\OwnerMarker::KEY]);
         } catch (\Throwable $exception) {
             WP_CLI::warning("Could not empty {$bucket}: " . $exception->getMessage());
         }
@@ -626,11 +636,12 @@ try {
         delete_site_transient('network_media_offload_backup_cursor_' . $runId);
     }
 
-    foreach (['backup_runs', 'jobs', 'object_files', 'objects', 'site_settings', 'network_settings'] as $table) {
+    foreach (['bucket_state', 'backup_runs', 'jobs', 'object_files', 'objects', 'site_settings', 'network_settings'] as $table) {
         $wpdb->query("DROP TABLE IF EXISTS {$wpdb->base_prefix}network_media_{$table}");
     }
 
     $wpdb->base_prefix = $realPrefix;
+    BucketOwnership::reset();
 
     foreach ($tempFiles as $path) {
         @unlink($path);

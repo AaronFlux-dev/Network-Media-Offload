@@ -194,6 +194,7 @@ final class PushAttachmentController
 
         $attachmentIds = RequestIds::fromPost('ids');
         $blogId = get_current_blog_id();
+        AjaxGuard::requireBucketWritesForSite($blogId);
 
         // The candidates screen already excluded already-offloaded
         // attachments, but re-filter here too rather than trust the

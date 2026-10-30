@@ -2,8 +2,8 @@
 
 Status: **Part A is built** (Phase 7 completion, its own commit; see
 "A8. As built" for where the build differed from this plan). **Part B
-is planned, not built** (Phase 8). See `06-ROADMAP.md` and
-`07-OPEN-QUESTIONS.md` #55.
+is built** (Phase 8, 2026-10-30; see "B10. As built"). See
+`06-ROADMAP.md` and `07-OPEN-QUESTIONS.md` #55.
 
 ## 1. The problem
 
@@ -577,6 +577,74 @@ local site, against the test buckets only.
 - `wp search-replace` across all tables (a domain swap, as run after a
   push): the plugin's state, owner and sequences are unchanged.
 
+### B10. As built (2026-10-30)
+
+Built as planned, with D2, D3 and D5 as recommended. Where the build
+differed or added detail:
+
+- **Where it lives.** `BucketOwnership` (Services) decides everything and
+  is `SpacesClient`'s `WriteGuard`: `put()` and `copy()` ask
+  `beforeWrite()`, `delete()` and `deletePrefix()` ask `beforeDelete()`,
+  and a refusal (`BucketWriteRefused`) is thrown before any request is
+  sent. Only `SpacesClient::forBucket()` attaches the guard, and every
+  production client is built through it. The marker is read and written
+  by an unguarded client (`readOwnerMarker()`/`writeOwnerMarker()`),
+  since the guard itself relies on it.
+- **The marker handshake runs on the first actual write** to a bucket in
+  a request, not when a service checks. Checks (`isBlocked()`) only read
+  the marker, once per bucket per request.
+- **Behind is persistent.** Once found, `behind_since` keeps the bucket
+  behind until "Mark this database as current", even after pushes while
+  behind have raised the sequence past the marker's.
+- **Unreachable is not an ownership block.** Work against a bucket that
+  can't be read is tried and fails as a connection failure, as before
+  (E8), and the write itself is still refused. Otherwise a misnamed
+  bucket would leave jobs waiting forever instead of failing visibly.
+- **Queue.** A copy or an unclaimed network claims only the job types
+  that never write to a bucket (`remove_local_copy`, `pull_attachment`,
+  `regenerate_derivatives`). The owner claims everything and puts back
+  (`MediaJobRepository::release()`) any job whose bucket it may not
+  change right now, with its attempt given back and a five-minute wait.
+  "Process queue now" finishes when no job is due, rather than when none
+  is pending. A push that finds ownership changed mid-request
+  (`PushResult::NOT_OWNER`) waits rather than fails.
+- **Site actions on a copy** (push existing media, retry, audit, the
+  Media Library bulk push) are refused at the start with the reason,
+  instead of queueing jobs that only wait. The shared popup now shows a
+  refused start's message.
+- **The audit on a copy doesn't run** (it can copy files back into the
+  bucket, which is a write). The plan table listed audit checks as
+  allowed on a copy; in practice they come with recovery, so the audit
+  runs on live.
+- **"Restore from backup" (overwrite) needs the current owner**, not
+  just an owner: on a database older than the bucket, the "different"
+  file may be one live uploaded since.
+- **E5/E6 notice** is cleared when the audit for that bucket is started.
+- **The backup sweep pauses while any bucket it deletes from is
+  blocked** (the backup bucket and every live bucket with tracked
+  files), not only the backup bucket. Found by the browser test: a
+  staging push that left only the live bucket behind still let a
+  backup start (its deletes were refused by the backstop).
+- **Each marker is read once per request** and the per-request check
+  runs once. The network screen had been reading every bucket's marker
+  four times per load. The handshake and "mark current" still read
+  fresh.
+- **E21** is a warning on the network screen when a delivery domain or
+  bucket name contains one of the network's domains.
+- **Not built:** the D4 timezone question needed no change: every
+  subsite uses the same WordPress timezone (D4 answer), so archive dates
+  stay as they are.
+- **Tests:** unit tests for the state decision, the marker, the
+  fingerprint, the backstop (no request is sent when refused) and the
+  queue's claim and release SQL. `tests/Integration/ownership-e2e.php`
+  runs B9 against the test buckets (47 checks), on throwaway tables,
+  playing other installs through the fingerprint filter and a staging
+  push by putting back an earlier copy of the ownership rows. Two
+  guards were deliberately broken (a delete ignoring "behind", and the
+  sequence comparison) and the suite caught both. The browser test
+  covers claiming, a simulated staging push through to "Mark current",
+  and a staging copy, in Chrome.
+
 ## 5. Runbooks
 
 Plain steps for whoever runs the network. These go into `README.md` when
@@ -642,18 +710,16 @@ only.
 
 - **D1. Two copies before local removal (A6).** Decided and built as
   recommended (2026-10-30).
-- **D2. Unclaimed means no writes until claimed (B6).** Recommended. One
-  click on live right after deploying. The alternative, allowing pushes
-  while unclaimed, keeps uploads flowing during deploy but lets a staging
-  copy updated first push into live buckets.
-- **D3. Storage and backup settings read-only on a copy (B5).**
-  Recommended.
-- **D4. Timezones.** The question in #54 is about each subsite's
-  WordPress timezone setting (Settings > General), not the server's
-  clock. Do all production subsites use the same one?
-- **D5. Setting the install-ID constant on live.** Recommended, and the
-  screen will suggest it, but not required: the design is safe without
-  it (B1). Optional for each network.
+- **D2. Unclaimed means no writes until claimed (B6).** Decided as
+  recommended (2026-10-30). One click on live right after deploying.
+- **D3. Storage and backup settings read-only on a copy (B5).** Decided
+  as recommended (2026-10-30).
+- **D4. Timezones.** Answered (2026-10-30): every production subsite
+  uses the same WordPress timezone (Settings > General), so nothing
+  changes.
+- **D5. Setting the install-ID constant on live.** Decided as
+  recommended (2026-10-30): the screen and the README suggest it; it is
+  not required.
 
 ## Sources
 

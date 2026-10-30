@@ -61,6 +61,17 @@ if (! function_exists('add_network_option')) {
     }
 }
 
+if (! function_exists('apply_filters')) {
+    // Returns the value unchanged unless a test set a callback for the
+    // hook in $__nmo_test_filters.
+    function apply_filters($hook, $value, ...$args)
+    {
+        global $__nmo_test_filters;
+
+        return isset($__nmo_test_filters[$hook]) ? ($__nmo_test_filters[$hook])($value, ...$args) : $value;
+    }
+}
+
 if (! function_exists('__')) {
     function __($text, $domain = 'default')
     {
@@ -154,7 +165,7 @@ if (! function_exists('wp_basename')) {
 if (! function_exists('current_time')) {
     function current_time($type, $gmt = 0)
     {
-        return '2026-09-10 00:00:00';
+        return $type === 'timestamp' ? strtotime('2026-09-10 00:00:00 UTC') : '2026-09-10 00:00:00';
     }
 }
 

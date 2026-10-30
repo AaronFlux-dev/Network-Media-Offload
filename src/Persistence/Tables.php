@@ -47,6 +47,11 @@ final class Tables
         return self::prefix() . 'network_media_backup_runs';
     }
 
+    public static function bucketState(): string
+    {
+        return self::prefix() . 'network_media_bucket_state';
+    }
+
     private static function prefix(): string
     {
         global $wpdb;

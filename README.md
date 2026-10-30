@@ -52,6 +52,10 @@ repair that drift on demand, and deleting a WordPress attachment with
 queue instead of a single synchronous attempt. A seventh phase adds
 **backup and point-in-time restore** for the bucket itself, so a
 file whose local copy was removed is never down to one copy anywhere.
+An eighth phase makes sure **only the live install changes the
+buckets**: a staging site, a local copy, or an older database restored
+over live can never delete or overwrite live files (see "Live, staging
+and restored databases" below).
 The rest of the plan
 lives in [`plan/`](plan/00-OVERVIEW.md); this file only describes what
 actually works right now.
@@ -83,6 +87,11 @@ actually works right now.
    the shared bucket, or every configured dedicated bucket, with those
    credentials.
 7. Click **Save Changes**.
+8. On the **live site only**, click **Claim these buckets for this
+   install** in the "This install" section. Until then nothing is
+   uploaded to the buckets or deleted from them. Recommended: first add
+   `define('NETWORK_MEDIA_OFFLOAD_INSTALL_ID', 'live');` to the live
+   site's `wp-config.php`.
 
 Credentials are encrypted at rest; after saving, only a masked value
 (e.g. `••••ab12`) is ever shown again — use **Replace** to change
@@ -260,11 +269,14 @@ nothing left anywhere) gets its own button afterward instead.
   is already being served automatically) and the status is just
   quietly corrected. If a file is gone from the bucket and a backup
   bucket is set up (see below), it is copied back from the backup
-  automatically. Otherwise, if the local file is still there, the
-  attachment reverts to "Not yet pushed" so the existing **Push to
-  bucket** button can push it again. If no copy exists anywhere, the
-  attachment's status becomes **Missing**, listed in its own section
-  with a **Remove attachment** action. If the bucket now holds a
+  automatically. Otherwise, if the file is still on this server, it is
+  uploaded again on its own, to its empty location. If no copy exists
+  anywhere, the attachment's status becomes **Missing**, listed in its
+  own section; every other file of it is still served from the bucket.
+  When the original itself is lost, the section offers **Remove
+  attachment**. When only some image sizes are lost, **Pull media back
+  to server** and then **Regenerate missing derivatives** rebuild them.
+  If the bucket now holds a
   *different* file where this one should be, the audit never
   overwrites it (it may belong to another attachment, for example after
   a database restore); it is listed as Missing with a **Restore from
@@ -342,6 +354,55 @@ closes that gap.
   after switching the backup bucket only backups made with the current
   one are offered for restore.
 
+### Live, staging and restored databases
+
+A staging site, a local copy, or a backup restored on another server
+carries this network's whole database, credentials and bucket settings
+included. Any hosting setup or tool works the same way here, because
+the plugin never relies on the domain (a push rewrites it) or on the
+host.
+
+- **Who may change the buckets.** Each install has an **install ID**,
+  shown in the "This install" section of the network screen. It comes
+  from that server's own database connection, table prefix and path, so
+  a copied database gets a different ID on its new server. The database
+  records which install owns the buckets, and each bucket holds a small
+  private marker naming its owner. Only the owner uploads, deletes,
+  backs up or restores.
+- **On a staging site or any other copy**: media shows normally from
+  the buckets, but nothing is uploaded to them or deleted from them, new
+  uploads stay on that server, and the storage and backup settings are
+  read only. Every admin screen says so.
+- **An older database on live** (a staging site pushed to live, or a
+  host or plugin backup restored): the marker shows the bucket is newer
+  than the database. Uploads keep going to the bucket, but deletes,
+  backups and restores pause, and the network screen says what to do:
+  run **Audit all sites using this bucket**, then click **Mark this
+  database as current**. The audit brings back any file the database
+  still uses that was deleted since.
+
+What to do in each case:
+
+| Situation | Steps |
+|---|---|
+| Deploying this version | Update live first and claim there. A staging site made afterwards is a copy automatically. Never claim on staging |
+| Push staging to live (database and files) | Push database and files together, fix the subsite domains as usual, then audit and mark current as above. Media uploaded on live since staging was made drops out of the library (its files stay in the bucket, untouched) |
+| Refresh staging from live | Nothing to do |
+| Restore live from any full backup | Restore it, then audit and mark current |
+| Put the bucket and the site back to an earlier day | Restore the bucket from its backup **first**, then the database backup for the same time, then audit and mark current |
+| Move live to a new server or host | On the new server only, click **Make this the live install**. If the old server wrote within the last day, type the network's domain to confirm. The old server then changes nothing |
+| Files deleted from a bucket outside WordPress, or a bucket lost | Re-create the bucket with the same name and region if needed, then run **Audit all sites using this bucket** |
+
+Notes:
+- Adding the install-ID constant to live changes its ID once; use
+  **Make this the live install** there after adding it.
+- A delivery domain or bucket name containing the site's own domain
+  (for example `media.example.com`) is rewritten by the usual staging
+  search-replace, so media won't load on the copy. The settings screen
+  warns about this. The live site is not affected.
+- A database-only push onto older plugin code isn't supported: push
+  files and database together.
+
 ### One-off repair scripts
 
 The plugin does not expose a general WP-CLI command surface, but the
@@ -393,13 +454,10 @@ only this plugin's own local settings and offload history.
 - No dry-run mode, no detailed job/queue internals screen, no
   operation history log — deliberately out of scope for v1, see
   `plan/05-ADMIN-UI.md` §5.
-- **No protection against staging copies yet.** A staging site or any
-  other copy of this network's database (made by your host, a
-  migration or backup plugin, or LocalWP) carries the same credentials
-  and bucket settings, so it can push to, back up, restore and delete
-  from the live buckets. Until Phase 8 is built
-  (`plan/12-STAGING-AND-DISASTER-RECOVERY.md` Part B), deactivate this
-  plugin on staging copies, or clear their credentials.
+- **One access key for live and backup.** A leaked key can still delete
+  from both buckets. Protecting against that needs something outside
+  the plugin, such as a separate account or bucket versioning for
+  backups (`plan/12-STAGING-AND-DISASTER-RECOVERY.md` §6).
 
 ## What this plugin does not do
 

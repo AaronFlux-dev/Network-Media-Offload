@@ -10,6 +10,10 @@ if (! defined('ABSPATH')) {
 
 final class PushResult
 {
+    // This install may not write to the bucket right now (Safety Rule
+    // 13). Nothing was recorded; the push should wait, not fail.
+    public const NOT_OWNER = 'not_owner';
+
     private function __construct(
         public readonly bool $success,
         public readonly string $message,

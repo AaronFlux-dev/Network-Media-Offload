@@ -24,7 +24,10 @@ final class Schema
     // archive copies are in the backup bucket it ran against, so only
     // runs made with the current backup bucket are offered for restore.
     // See plan/12-STAGING-AND-DISASTER-RECOVERY.md A5.
-    public const DB_VERSION = '1.9.2';
+    // 1.10.0: network_media_network_settings.owner_fingerprint and the
+    // network_media_bucket_state table — Phase 8, only the owning install
+    // changes a bucket. See plan/12-STAGING-AND-DISASTER-RECOVERY.md B2.
+    public const DB_VERSION = '1.10.0';
     // Public: uninstall.php needs this to clean up the option when the
     // network admin has opted in to removing all plugin data.
     public const DB_VERSION_OPTION = 'network_media_offload_db_version';
@@ -45,6 +48,7 @@ final class Schema
         dbDelta(self::objectFilesSql($charset_collate));
         dbDelta(self::jobsSql($charset_collate));
         dbDelta(self::backupRunsSql($charset_collate));
+        dbDelta(self::bucketStateSql($charset_collate));
 
         self::backfillBucketNamesForExistingFiles();
         self::migrateCredentialsFromSodiumToOpenssl();
@@ -378,6 +382,7 @@ final class Schema
             backup_bucket_name VARCHAR(255) NOT NULL DEFAULT '',
             backup_retention_days INT UNSIGNED NOT NULL DEFAULT 30,
             backup_scheduled_hour TINYINT UNSIGNED NULL,
+            owner_fingerprint VARCHAR(64) NOT NULL DEFAULT '',
             updated_at DATETIME NULL,
             PRIMARY KEY  (id),
             UNIQUE KEY singleton (singleton)
@@ -481,6 +486,36 @@ final class Schema
             PRIMARY KEY  (id),
             UNIQUE KEY active (active),
             KEY started_at (started_at)
+        ) {$charset_collate};";
+    }
+
+    /**
+     * One row per bucket this database has written to (Phase 8):
+     * `sequence` is the last ownership-marker sequence this database
+     * wrote, `behind_since` when the bucket's marker was found ahead of
+     * it, `audit_started_at` when the reconciliation audit for that was
+     * started. `conflict_label` and `marker_written_at` are what the
+     * marker said when last read, kept for the screen and notices so they
+     * never need a bucket call. See
+     * plan/12-STAGING-AND-DISASTER-RECOVERY.md B2/B3.
+     */
+    private static function bucketStateSql(string $charset_collate): string
+    {
+        $table = Tables::bucketState();
+
+        return "CREATE TABLE {$table} (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            bucket_name VARCHAR(63) NOT NULL,
+            sequence BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            behind_since DATETIME NULL,
+            audit_started_at DATETIME NULL,
+            conflict_label VARCHAR(255) NULL,
+            marker_written_at DATETIME NULL,
+            marker_lost_at DATETIME NULL,
+            checked_at DATETIME NULL,
+            updated_at DATETIME NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY bucket_name (bucket_name)
         ) {$charset_collate};";
     }
 

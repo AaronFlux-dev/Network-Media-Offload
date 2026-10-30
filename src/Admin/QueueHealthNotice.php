@@ -8,6 +8,7 @@ use NetworkMediaOffload\Persistence\BackupRunRepository;
 use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Services\BackupSweepService;
+use NetworkMediaOffload\Services\BucketOwnership;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -47,6 +48,13 @@ final class QueueHealthNotice
     public function render(): void
     {
         if (! current_user_can('manage_network_options')) {
+            return;
+        }
+
+        // A copy (or a network not claimed yet) isn't meant to run the
+        // queue or backups; its own ownership notice says so instead
+        // (plan/12-STAGING-AND-DISASTER-RECOVERY.md E17).
+        if (BucketOwnership::instance()->installState() !== BucketOwnership::OWNER) {
             return;
         }
 

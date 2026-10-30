@@ -403,7 +403,22 @@
         });
     }
 
+    /**
+     * Claim, take over and "mark current" each say exactly what they do
+     * before they happen (plan/12-STAGING-AND-DISASTER-RECOVERY.md B6).
+     */
+    function initOwnershipForms() {
+        document.querySelectorAll('.nmo-ownership-form[data-confirm]').forEach(function (form) {
+            form.addEventListener('submit', function (event) {
+                if (!window.confirm(form.getAttribute('data-confirm'))) {
+                    event.preventDefault();
+                }
+            });
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
+        initOwnershipForms();
         initModeToggle();
         initReplaceSecret();
         initSharedUrlPreview();

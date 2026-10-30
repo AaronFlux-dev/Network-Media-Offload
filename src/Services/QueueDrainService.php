@@ -56,7 +56,9 @@ final class QueueDrainService
 
         $state['processed'] += $this->dispatcher->dispatch();
         $remaining = $this->jobs->countPending();
-        $done = $remaining === 0;
+        // Jobs held back for the bucket's owner wait with a later due
+        // time, so they count as remaining without keeping this running.
+        $done = $this->jobs->countDuePending() === 0;
 
         if ($done) {
             delete_transient(self::TRANSIENT_KEY);

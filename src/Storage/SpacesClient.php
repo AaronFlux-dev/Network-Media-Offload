@@ -7,6 +7,7 @@ namespace NetworkMediaOffload\Storage;
 use Aws\Exception\AwsException;
 use Aws\S3\S3Client;
 use NetworkMediaOffload\Persistence\NetworkSettings;
+use NetworkMediaOffload\Services\BucketOwnership;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -31,13 +32,20 @@ final class SpacesClient
     private S3Client $client;
     private string $bucket;
 
+    /**
+     * @param ?WriteGuard $guard asked before every put, copy and delete
+     *     (Safety Rule 13). `forBucket()` always passes the real one; only
+     *     the ownership check's own marker client and unit tests build a
+     *     client without it.
+     */
     public function __construct(
         string $endpoint,
         string $region,
         string $accessKey,
         string $secretKey,
         string $bucket,
-        array $sdkOptions = []
+        array $sdkOptions = [],
+        private readonly ?WriteGuard $guard = null
     ) {
         $this->bucket = $bucket;
 
@@ -72,8 +80,40 @@ final class SpacesClient
             $settings->region,
             $settings->accessKey,
             $settings->secretKey,
-            $bucket
+            $bucket,
+            [],
+            BucketOwnership::instance()
         );
+    }
+
+    /**
+     * The ownership marker, raw. Not guarded: only `BucketOwnership`
+     * reads and writes it, and it is what the guard itself relies on.
+     * Null when there is no marker; a missing bucket throws (GetObject's
+     * error body says which is missing, unlike a HEAD).
+     */
+    public function readOwnerMarker(): ?string
+    {
+        try {
+            return (string) $this->client->getObject(['Bucket' => $this->bucket, 'Key' => OwnerMarker::KEY])['Body'];
+        } catch (AwsException $exception) {
+            if (self::isMissingObject($exception)) {
+                return null;
+            }
+
+            throw $exception;
+        }
+    }
+
+    public function writeOwnerMarker(string $json): void
+    {
+        $this->client->putObject([
+            'Bucket' => $this->bucket,
+            'Key' => OwnerMarker::KEY,
+            'Body' => $json,
+            'ContentType' => 'application/json',
+            'ACL' => 'private',
+        ]);
     }
 
     public function testConnection(): ConnectionTestResult
@@ -153,6 +193,8 @@ final class SpacesClient
         // configured on the client above are what actually bound how
         // long a slow upload can tie up a cron batch slot; that
         // doesn't need multipart to work.
+        $this->guard?->beforeWrite($this->bucket);
+
         $params = [
             'Bucket' => $this->bucket,
             'Key' => $objectKey,
@@ -208,6 +250,8 @@ final class SpacesClient
      */
     public function delete(string $objectKey): void
     {
+        $this->guard?->beforeDelete($this->bucket);
+
         $this->client->deleteObject([
             'Bucket' => $this->bucket,
             'Key' => $objectKey,
@@ -249,6 +293,8 @@ final class SpacesClient
      */
     public function copy(string $sourceBucket, string $sourceKey, string $objectKey, bool $public = false): string
     {
+        $this->guard?->beforeWrite($this->bucket);
+
         $result = $this->client->copyObject([
             'Bucket' => $this->bucket,
             'Key' => $objectKey,
@@ -298,6 +344,8 @@ final class SpacesClient
         if ($prefix === '') {
             throw new \InvalidArgumentException('Refusing to delete with an empty prefix.');
         }
+
+        $this->guard?->beforeDelete($this->bucket);
 
         $this->client->deleteMatchingObjects($this->bucket, $prefix);
     }

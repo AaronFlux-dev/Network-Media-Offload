@@ -87,5 +87,7 @@ it is.
 13. **Only the owning install changes a bucket.** A copy of the
     database (staging, a local copy) never writes to a bucket. The owner,
     running on a database older than the bucket, never deletes from it
-    until an audit has reconciled the two. Planned for Phase 8; see
-    `12-STAGING-AND-DISASTER-RECOVERY.md` Part B.
+    until an audit has reconciled the two. In effect since Phase 8:
+    every bucket write goes through `SpacesClient`, which asks
+    `BucketOwnership` first and refuses before sending anything. See
+    `12-STAGING-AND-DISASTER-RECOVERY.md` Part B and B10.

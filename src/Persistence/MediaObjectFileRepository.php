@@ -139,6 +139,23 @@ final class MediaObjectFileRepository
     }
 
     /**
+     * The file most recently verified in one bucket: if even this is gone
+     * along with the ownership marker, the bucket was probably emptied
+     * (plan/12-STAGING-AND-DISASTER-RECOVERY.md E5).
+     */
+    public function findLatestVerifiedInBucket(string $bucketName): ?MediaObjectFile
+    {
+        global $wpdb;
+
+        $row = $wpdb->get_row($wpdb->prepare(
+            'SELECT * FROM ' . Tables::objectFiles() . " WHERE status = 'verified' AND bucket_name = %s ORDER BY verified_at DESC, id DESC LIMIT 1",
+            $bucketName
+        ), ARRAY_A);
+
+        return is_array($row) ? $this->fromRow($row) : null;
+    }
+
+    /**
      * Used only when the owning media objects' site has just been
      * deleted (SiteDeletedSubscriber) — these rows are this plugin's
      * own bookkeeping, not remote bucket content.

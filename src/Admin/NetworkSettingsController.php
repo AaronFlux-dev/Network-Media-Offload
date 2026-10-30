@@ -10,6 +10,7 @@ use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Services\BackupRestoreService;
 use NetworkMediaOffload\Services\BackupSweepService;
+use NetworkMediaOffload\Services\BucketOwnership;
 use NetworkMediaOffload\Services\NetworkAuditService;
 use NetworkMediaOffload\Services\QueueDrainService;
 use NetworkMediaOffload\Services\TestConnectionService;
@@ -178,6 +179,9 @@ final class NetworkSettingsController
             'auditableBuckets' => $this->networkAuditService->buckets(),
             'justUpdated' => isset($_GET['updated']),
             'backupCheckError' => $this->takeBackupCheckError(),
+            'ownership' => OwnershipController::viewData(),
+            'settingsReadOnly' => BucketOwnership::instance()->installState() === BucketOwnership::COPY,
+            'domainWarnings' => $this->domainWarnings($settings),
         ];
 
         extract($view, EXTR_SKIP);
@@ -192,6 +196,15 @@ final class NetworkSettingsController
         }
 
         check_admin_referer(self::SAVE_NONCE_ACTION);
+
+        // D3: a copy's storage and backup settings are read-only, so a
+        // staging push can never carry changed buckets or credentials
+        // onto live (plan/12-STAGING-AND-DISASTER-RECOVERY.md E11).
+        if (BucketOwnership::instance()->installState() === BucketOwnership::COPY) {
+            set_site_transient(self::backupCheckTransientKey(), __('Nothing was saved: this is a copy of the live database, and its settings can only be changed on the live site.', 'network-media-offload'), MINUTE_IN_SECONDS * 5);
+            wp_safe_redirect(add_query_arg(['page' => self::PAGE_SLUG], network_admin_url('admin.php')));
+            exit;
+        }
 
         $region = sanitize_text_field(wp_unslash($_POST['region'] ?? ''));
         $accessKeyInput = sanitize_text_field(wp_unslash($_POST['access_key'] ?? ''));
@@ -596,6 +609,44 @@ final class NetworkSettingsController
         }
 
         return $result;
+    }
+
+    /**
+     * E21: staging tools (and the usual manual steps) run a search-replace
+     * of the site's domain across the whole database. A delivery domain or
+     * bucket name containing a domain from this network would be rewritten
+     * with it on the copy, and its image URLs would break there.
+     *
+     * @return array<int, string>
+     */
+    private function domainWarnings(NetworkSettings $settings): array
+    {
+        $values = [$settings->sharedDeliveryDomain, $settings->sharedBucketName, $settings->backupBucketName];
+
+        foreach ($this->siteSettings->getAllForNetwork() as $site) {
+            $values[] = $site->dedicatedDeliveryDomain;
+            $values[] = $site->dedicatedBucketName;
+        }
+
+        $domains = array_unique(array_map(static fn (\WP_Site $site) => strtolower($site->domain), get_sites(['number' => 0])));
+        $warnings = [];
+
+        foreach (array_unique(array_filter($values, static fn (?string $value) => $value !== null && $value !== '')) as $value) {
+            foreach ($domains as $domain) {
+                if ($domain !== '' && str_contains(strtolower($value), $domain)) {
+                    $warnings[] = sprintf(
+                        /* translators: 1: a delivery domain or bucket name, 2: a site domain */
+                        __('"%1$s" contains this network\'s domain "%2$s". A staging copy made with a search-replace of that domain (most staging tools do this) would rewrite it there too, and media would not load on the copy. The live site is not affected.', 'network-media-offload'),
+                        $value,
+                        $domain
+                    );
+
+                    break;
+                }
+            }
+        }
+
+        return $warnings;
     }
 
     private function sanitizeDomain(mixed $value): ?string

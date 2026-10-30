@@ -105,6 +105,15 @@ final class PushAttachmentService
             );
         }
 
+        // Before anything is recorded: a copy of the database never
+        // pushes, and nothing here may turn that into a failure
+        // (Safety Rule 13).
+        $refusal = BucketOwnership::instance()->refusal($bucketName, false);
+
+        if ($refusal !== null) {
+            return PushResult::failure($refusal, PushResult::NOT_OWNER);
+        }
+
         $files = AttachmentFiles::forAttachment($attachmentId);
 
         if ($files === []) {

@@ -1,0 +1,11 @@
+{
+  "name": "network-media-offload-browser-tests",
+  "private": true,
+  "description": "Drives the plugin's admin screens in the installed Chrome. See README.md.",
+  "scripts": {
+    "test": "node browser-test.js"
+  },
+  "devDependencies": {
+    "playwright-core": "1.48.2"
+  }
+}

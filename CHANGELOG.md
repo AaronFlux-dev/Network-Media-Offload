@@ -8,6 +8,27 @@ logged and when.
 ## [Unreleased]
 
 ### Added
+- Phase 8: only the live install changes the buckets (Safety Rule 13).
+  Each install has an ID from its own server's database connection,
+  table prefix and path; the database records which install owns the
+  buckets, and each bucket holds a private ownership marker with a
+  sequence number. Database version 1.10.0.
+- Phase 8: a staging site, a local copy, or a backup restored on another
+  server shows media from the buckets but never uploads, deletes, backs
+  up or restores; its storage and backup settings are read only, and
+  every admin screen says so. Queued jobs wait there instead of failing.
+- Phase 8: live running on an older database (a staging push, a restored
+  backup) keeps uploading, but pauses deletes, backups and restores
+  until "Audit all sites using this bucket" has run and a network admin
+  clicks "Mark this database as current".
+- Phase 8: "This install" on the network screen: claim the buckets (once,
+  on live, after deploying), make this the live install after a move,
+  and each bucket's state. An hourly check reads every marker.
+- Phase 8: a warning when a delivery domain or bucket name contains the
+  site's own domain, which a staging search-replace would rewrite.
+- A browser test (`tests/Browser/`) drives the recovery and ownership
+  screens in Chrome, and `tests/Integration/ownership-e2e.php` covers
+  Phase 8 against real buckets.
 - Phase 7: "Audit this site" copies a file missing from the bucket back
   from the backup bucket, from its current copy or any archived copy
   still kept, instead of marking the attachment Missing. It now checks

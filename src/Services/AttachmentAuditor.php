@@ -156,6 +156,17 @@ final class AttachmentAuditor
             return false;
         }
 
+        // Overwriting a different file needs the current owner: on a
+        // database older than the bucket, that file may be one live
+        // uploaded since (Safety Rule 13). The screen's notice says why.
+        if ($overwriteDifferent) {
+            foreach (GroupFilesByBucket::group($files) as $bucketName => $filesInBucket) {
+                if ($bucketName !== '' && BucketOwnership::instance()->isBlocked($bucketName, true)) {
+                    return false;
+                }
+            }
+        }
+
         $results = $this->checkFiles($networkSettings, $mediaObject, $files, $overwriteDifferent);
 
         if ($results === null) {

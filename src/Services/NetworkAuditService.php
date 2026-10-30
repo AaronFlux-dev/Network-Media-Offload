@@ -64,9 +64,21 @@ final class NetworkAuditService
                 );
         }
 
+        // The audit copies files back into the bucket, so it needs an
+        // owner, but not a current one: it is how a database found older
+        // than the bucket is reconciled (plan/12-STAGING-AND-DISASTER-RECOVERY.md B6).
+        $ownership = BucketOwnership::instance();
+        $refusal = $ownership->refusal($bucketName, false);
+
+        if ($refusal !== null) {
+            return $refusal;
+        }
+
         if (! in_array($bucketName, $this->buckets(), true)) {
             return __('That bucket has no files to audit. Reload this page.', 'network-media-offload');
         }
+
+        $ownership->recordAuditStarted($bucketName);
 
         $jobIds = [];
 

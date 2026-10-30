@@ -2,6 +2,9 @@
 .phpunit.result.cache
 /.phpunit.cache/
 /node_modules/
+/tests/Browser/node_modules/
+/tests/Browser/state.json
+/tests/Browser/shots/
 .DS_Store
 Thumbs.db
 *.log

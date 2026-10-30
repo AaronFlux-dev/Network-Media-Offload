@@ -33,6 +33,40 @@ final class MediaJobRepository
     }
 
     /**
+     * Audit jobs created since `$since` for attachments with a file in
+     * one bucket that are still waiting, running, or failed. "Mark this
+     * database as current" waits for this to be zero
+     * (plan/12-STAGING-AND-DISASTER-RECOVERY.md B6).
+     */
+    public function countUnfinishedAuditsInBucketSince(string $bucketName, string $since): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            'SELECT COUNT(*) FROM ' . Tables::jobs() . " j
+             WHERE j.job_type = 'audit_attachment' AND j.status IN ('pending', 'processing', 'failed') AND j.created_at >= %s
+             AND EXISTS (SELECT 1 FROM " . Tables::objectFiles() . ' f WHERE f.media_object_id = j.media_object_id AND f.bucket_name = %s)',
+            $since,
+            $bucketName
+        ));
+    }
+
+    /**
+     * Pending jobs due to run now — "Process queue now" is finished once
+     * there are none. Jobs held back for the bucket's owner (`release()`)
+     * wait with a later `available_at`, so they don't keep it running.
+     */
+    public function countDuePending(): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            'SELECT COUNT(*) FROM ' . Tables::jobs() . " WHERE status = 'pending' AND available_at <= %s",
+            current_time('mysql')
+        ));
+    }
+
+    /**
      * Network-wide count of jobs still waiting to be claimed — used by
      * `QueueDrainService` to know when "Process queue now" has nothing
      * left to do, independent of the batch-size-limited count any one
@@ -170,19 +204,31 @@ final class MediaJobRepository
      * (e.g. two sites' wp-cron.php firing close together) from
      * claiming the same row twice.
      *
+     * @param array<int, string>|null $jobTypes only these types; null for
+     *     all. A copy of the database claims only jobs that don't write to
+     *     a bucket (plan/12-STAGING-AND-DISASTER-RECOVERY.md B5).
      * @return array<int, MediaJob>
      */
-    public function claimBatch(int $limit): array
+    public function claimBatch(int $limit, ?array $jobTypes = null): array
     {
         global $wpdb;
 
         $lockToken = bin2hex(random_bytes(16));
         $now = current_time('mysql');
+        $typeFilter = '';
+
+        if ($jobTypes !== null) {
+            if ($jobTypes === []) {
+                return [];
+            }
+
+            $typeFilter = $wpdb->prepare(' AND job_type IN (' . implode(',', array_fill(0, count($jobTypes), '%s')) . ')', ...$jobTypes);
+        }
 
         $wpdb->query($wpdb->prepare(
             'UPDATE ' . Tables::jobs() . "
              SET status = 'processing', locked_at = %s, lock_token = %s, attempts = attempts + 1, updated_at = %s
-             WHERE status = 'pending' AND available_at <= %s
+             WHERE status = 'pending' AND available_at <= %s{$typeFilter}
              ORDER BY available_at ASC
              LIMIT %d",
             $now,
@@ -289,6 +335,32 @@ final class MediaJobRepository
             'last_error_code' => 'stale_revision',
             'last_error_message' => __('Skipped: this attachment changed after the job was created.', 'network-media-offload'),
         ], ['%s', '%s', '%s']);
+    }
+
+    /**
+     * Puts a claimed job back, untouched, for later: this install may not
+     * do it right now (a copy, or a database older than the bucket). The
+     * claim's attempt is given back, so waiting never uses up retries or
+     * turns into a failure (Safety Rule 13). Lock-guarded like
+     * `markDone()`.
+     */
+    public function release(int $id, string $lockToken, int $delaySeconds, string $reason): bool
+    {
+        global $wpdb;
+
+        $result = $wpdb->query($wpdb->prepare(
+            'UPDATE ' . Tables::jobs() . "
+             SET status = 'pending', attempts = GREATEST(attempts, 1) - 1, locked_at = NULL, lock_token = NULL,
+                 available_at = %s, last_error_code = 'waiting_for_owner', last_error_message = %s, updated_at = %s
+             WHERE id = %d AND lock_token = %s",
+            gmdate('Y-m-d H:i:s', current_time('timestamp') + $delaySeconds),
+            $reason,
+            current_time('mysql'),
+            $id,
+            $lockToken
+        ));
+
+        return $result !== false && $result > 0;
     }
 
     /**

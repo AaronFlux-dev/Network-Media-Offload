@@ -363,3 +363,38 @@ points at the same server-level cron fix. With or without a schedule,
 it also warns when the latest finished backup had failed copies,
 pointing at Test Connection. See
 `plan/07-OPEN-QUESTIONS.md` #53.
+
+On a copy of the database, or a network nothing has claimed yet, these
+queue and backup notices are not shown (Phase 8, E17): the ownership
+notice below says why nothing runs instead.
+
+## 7. Install ownership (Phase 8)
+
+See `12-STAGING-AND-DISASTER-RECOVERY.md` Part B.
+
+- **"This install" section**, at the top of the network screen: this
+  install's short ID and server, a recommendation to set
+  `NETWORK_MEDIA_OFFLOAD_INSTALL_ID` on live when it isn't set, and one
+  of three views:
+  - **Unclaimed**: **Claim these buckets for this install**, with a
+    confirmation naming the install and every bucket, and saying to do
+    it on live only.
+  - **Copy or Conflict**: who owns the buckets, and **Make this the
+    live install**. If the other install wrote within the last day, the
+    network domain must be typed to confirm.
+  - **Owner**: each bucket's state. A bucket whose marker is ahead of
+    this database says to run "Audit all sites using this bucket", and
+    offers **Mark this database as current** once that audit has
+    finished without failures.
+- **Read-only settings on a copy (D3):** the settings form is disabled,
+  and a save is refused on the server too.
+- **Notices on every admin screen:** a copy (to site admins too: their
+  uploads stay on that server), unclaimed, a bucket that is behind, owned
+  by another install, or emptied. They read only the database; the
+  network screen refreshes the markers first.
+- **Refused actions say why.** Back up now, restore, the network audit
+  and every site action that would write to a bucket refuse at the start
+  with the same plain reason (`BucketOwnership::refusal()`); the shared
+  popup shows it.
+- **Domain warning (E21):** when a delivery domain or bucket name
+  contains one of the network's domains.

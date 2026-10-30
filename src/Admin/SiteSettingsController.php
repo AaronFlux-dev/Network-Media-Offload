@@ -462,6 +462,7 @@ final class SiteSettingsController
     public function handleStartAudit(): void
     {
         $this->requireAjaxCapability();
+        AjaxGuard::requireBucketWritesForSite(get_current_blog_id());
 
         wp_send_json_success($this->siteAuditService->start(get_current_blog_id(), RequestIds::fromPost('ids')));
     }
@@ -555,6 +556,7 @@ final class SiteSettingsController
     public function handleStart(): void
     {
         $this->requireAjaxCapability();
+        AjaxGuard::requireBucketWritesForSite(get_current_blog_id());
 
         wp_send_json_success($this->existingMediaPush->start(get_current_blog_id(), RequestIds::fromPost('ids', null)));
     }
@@ -579,6 +581,7 @@ final class SiteSettingsController
     public function handleStartRetry(): void
     {
         $this->requireAjaxCapability();
+        AjaxGuard::requireBucketWritesForSite(get_current_blog_id());
 
         wp_send_json_success($this->retryFailedService->start(get_current_blog_id(), RequestIds::fromPost('ids', null)));
     }

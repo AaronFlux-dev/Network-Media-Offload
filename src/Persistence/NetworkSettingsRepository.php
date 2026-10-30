@@ -42,8 +42,19 @@ final class NetworkSettingsRepository
             backupBucketName: (string) $row['backup_bucket_name'],
             backupRetentionDays: (int) $row['backup_retention_days'],
             backupScheduledHour: $row['backup_scheduled_hour'] !== null ? (int) $row['backup_scheduled_hour'] : null,
-            updatedAt: $row['updated_at'] !== null ? (string) $row['updated_at'] : null
+            updatedAt: $row['updated_at'] !== null ? (string) $row['updated_at'] : null,
+            ownerFingerprint: (string) ($row['owner_fingerprint'] ?? '')
         );
+    }
+
+    /**
+     * Separate from `save()` on purpose: the settings form never posts
+     * ownership, so a settings save can't change it, and changing it
+     * doesn't count as a settings save (`updated_at` is left alone).
+     */
+    public function saveOwnerFingerprint(string $fingerprint): void
+    {
+        $this->upsertOnUniqueKey(Tables::networkSettings(), ['singleton' => 1, 'owner_fingerprint' => $fingerprint], ['%d', '%s']);
     }
 
     /**

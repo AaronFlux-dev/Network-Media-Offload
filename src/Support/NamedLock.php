@@ -17,11 +17,15 @@ if (! defined('ABSPATH')) {
  */
 final class NamedLock
 {
-    public static function acquire(string $name): bool
+    /**
+     * @param int $waitSeconds 0 (the default) gives up at once if another
+     *     request holds the lock
+     */
+    public static function acquire(string $name, int $waitSeconds = 0): bool
     {
         global $wpdb;
 
-        return (int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', self::scoped($name))) === 1;
+        return (int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', self::scoped($name), $waitSeconds)) === 1;
     }
 
     public static function release(string $name): void
@@ -32,14 +36,14 @@ final class NamedLock
     }
 
     /**
-     * Scoped to this install's table prefix, so two networks sharing one
-     * MySQL server never block each other. MySQL limits names to 64
-     * characters, hence the hash.
+     * Scoped to this install (its fingerprint covers the database and
+     * table prefix), so two networks, or live and a staging copy, sharing
+     * one MySQL server never block each other
+     * (plan/12-STAGING-AND-DISASTER-RECOVERY.md E1). MySQL limits names to
+     * 64 characters, hence the hash.
      */
     private static function scoped(string $name): string
     {
-        global $wpdb;
-
-        return 'nmo_' . substr(md5($wpdb->base_prefix . $name), 0, 24);
+        return 'nmo_' . substr(md5(InstallFingerprint::compute() . $name), 0, 24);
     }
 }

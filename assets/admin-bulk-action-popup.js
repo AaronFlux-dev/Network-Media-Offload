@@ -246,7 +246,9 @@ window.NMOBulkPopup = (function () {
 
         ajax(state.config.startAction, extraFields).then(function (json) {
             if (!json.success) {
-                els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
+                // A start the server refused says why (for example, this
+                // site is a staging copy that never changes the buckets).
+                els.progressText.textContent = (json.data && json.data.message) || i18n('error', 'Something went wrong. Try reloading this page.');
                 showCloseAction();
                 return;
             }

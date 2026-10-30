@@ -27,7 +27,11 @@ final class NetworkSettings
         public readonly string $backupBucketName = '',
         public readonly int $backupRetentionDays = self::DEFAULT_BACKUP_RETENTION_DAYS,
         public readonly ?int $backupScheduledHour = null,
-        public readonly ?string $updatedAt = null
+        public readonly ?string $updatedAt = null,
+        // The install allowed to change this network's buckets (Phase 8):
+        // a copy of this database elsewhere carries it but computes a
+        // different fingerprint of its own. Empty until claimed.
+        public readonly string $ownerFingerprint = ''
     ) {
     }
 
