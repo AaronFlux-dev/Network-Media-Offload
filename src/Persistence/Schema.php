@@ -20,7 +20,11 @@ final class Schema
     // 1.9.1: network_media_backup_runs.status widened to VARCHAR(30) —
     // 'completed_with_errors' (21 characters) was being silently
     // truncated, found by tests/Integration/backup-restore-e2e.php.
-    public const DB_VERSION = '1.9.1';
+    // 1.9.2: network_media_backup_runs.backup_bucket_name — a run's
+    // archive copies are in the backup bucket it ran against, so only
+    // runs made with the current backup bucket are offered for restore.
+    // See plan/12-STAGING-AND-DISASTER-RECOVERY.md A5.
+    public const DB_VERSION = '1.9.2';
     // Public: uninstall.php needs this to clean up the option when the
     // network admin has opted in to removing all plugin data.
     public const DB_VERSION_OPTION = 'network_media_offload_db_version';
@@ -46,8 +50,33 @@ final class Schema
         self::migrateCredentialsFromSodiumToOpenssl();
         self::backfillOffloadLocationPostmeta();
         self::backfillHasLocalCopy();
+        self::backfillBackupRunBuckets();
 
         update_network_option(null, self::DB_VERSION_OPTION, self::DB_VERSION);
+    }
+
+    /**
+     * Runs from before 1.9.2 don't record their backup bucket. They were
+     * made with the bucket configured now, unless it has been changed
+     * since, which can't be known; this assumes it hasn't. A run wrongly
+     * attributed this way is only offered if its archive copies are
+     * still where a restore would look, and a restore never deletes a
+     * file without archiving it first.
+     */
+    private static function backfillBackupRunBuckets(): void
+    {
+        global $wpdb;
+
+        $backupBucket = (new NetworkSettingsRepository())->get()->backupBucketName;
+
+        if ($backupBucket === '') {
+            return;
+        }
+
+        $wpdb->query($wpdb->prepare(
+            'UPDATE ' . Tables::backupRuns() . " SET backup_bucket_name = %s WHERE backup_bucket_name = ''",
+            $backupBucket
+        ));
     }
 
     /**
@@ -447,6 +476,7 @@ final class Schema
             files_archived INT UNSIGNED NOT NULL DEFAULT 0,
             files_failed INT UNSIGNED NOT NULL DEFAULT 0,
             status VARCHAR(30) NOT NULL DEFAULT 'running',
+            backup_bucket_name VARCHAR(63) NOT NULL DEFAULT '',
             active TINYINT UNSIGNED NULL,
             PRIMARY KEY  (id),
             UNIQUE KEY active (active),

@@ -419,9 +419,16 @@
      * this acts on one already-orphaned attachment at a time.
      */
     function initRemoveMissingConfirm() {
-        document.querySelectorAll('.nmo-remove-missing-link').forEach(function (link) {
+        confirmLinks('.nmo-remove-missing-link', 'confirmRemoveMissing');
+        // "Restore from backup" (Missing section): the one action that
+        // overwrites a file in the bucket, so it gets the same confirm().
+        confirmLinks('.nmo-restore-from-backup-link', 'confirmRestoreFromBackup');
+    }
+
+    function confirmLinks(selector, messageKey) {
+        document.querySelectorAll(selector).forEach(function (link) {
             link.addEventListener('click', function (event) {
-                if (!window.confirm(i18n('confirmRemoveMissing', 'Are you sure?'))) {
+                if (!window.confirm(i18n(messageKey, 'Are you sure?'))) {
                     event.preventDefault();
                 }
             });

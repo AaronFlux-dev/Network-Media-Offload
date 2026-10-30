@@ -252,16 +252,25 @@ schedule, and none of them take a destructive action automatically —
 anything that needs one (pushing again, or removing an attachment with
 nothing left anywhere) gets its own button afterward instead.
 
-- **Audit this site** — checks every offloaded attachment's main file
-  against both this server and the bucket. If the local copy is simply
-  gone but the bucket copy is fine, nothing is actually broken (the
-  bucket copy is already being served automatically) and the status is
-  just quietly corrected. If the bucket copy is gone but the local
-  file is still there, the attachment reverts to "Not yet pushed" so
-  the existing **Push to bucket** button can push it again. If neither
-  side has it, the attachment's status becomes **Missing**, listed in
-  its own section with a **Remove attachment** action — there is
-  nothing left anywhere for this plugin to recover.
+- **Audit this site** — checks every file of every offloaded attachment
+  (the original and each size), and any found missing by an earlier
+  audit, against both this server and the bucket, comparing content,
+  not just whether a file exists. If the local copy is simply gone but
+  the bucket copy is fine, nothing is actually broken (the bucket copy
+  is already being served automatically) and the status is just
+  quietly corrected. If a file is gone from the bucket and a backup
+  bucket is set up (see below), it is copied back from the backup
+  automatically. Otherwise, if the local file is still there, the
+  attachment reverts to "Not yet pushed" so the existing **Push to
+  bucket** button can push it again. If no copy exists anywhere, the
+  attachment's status becomes **Missing**, listed in its own section
+  with a **Remove attachment** action. If the bucket now holds a
+  *different* file where this one should be, the audit never
+  overwrites it (it may belong to another attachment, for example after
+  a database restore); it is listed as Missing with a **Restore from
+  backup** button that replaces it only after you confirm. If the
+  bucket itself can't be reached (wrong name, deleted, or a connection
+  problem), the audit changes nothing and tries again later.
 - **Pull media back to server** — the reverse of "Push existing
   media": downloads any file that's verified in the bucket but missing
   from this server, back to where it was. The bucket copy is never
@@ -311,7 +320,27 @@ closes that gap.
   only. Run it **first**, then restore your host's database backup for
   the same time. This plugin keeps its file history in that database,
   so restoring the database first leaves the bucket restore nothing to
-  work from.
+  work from. Afterward, run **Audit all sites using this bucket**: it
+  copies back any file the restored database still uses that was
+  archived after that point.
+- **Local copies wait for the backup**: with a backup bucket set, a
+  site set to "remove local copy after verified" keeps each new file's
+  local copy until the next backup has copied it, so every file is
+  always in at least two places. The backup then removes the local
+  copy. "Free local disk space" also skips files not yet backed up.
+- **Files deleted from the bucket outside WordPress** (in the
+  DigitalOcean dashboard, by a script, or with a leaked key), or a
+  whole bucket lost: re-create the bucket with the same name and region
+  if needed, then use **Audit all sites using this bucket** on the
+  network settings screen. It runs the audit for every site with files
+  in that bucket and copies every lost file back from the backup. It
+  never overwrites a file that's there.
+- **The backup bucket emptied or replaced**: the next backup notices,
+  copies everything into it again, and stops offering restore points
+  from before, since the archived files they need are gone. A notice
+  says so. Each backup also records which backup bucket it used, so
+  after switching the backup bucket only backups made with the current
+  one are offered for restore.
 
 ### One-off repair scripts
 
@@ -364,6 +393,13 @@ only this plugin's own local settings and offload history.
 - No dry-run mode, no detailed job/queue internals screen, no
   operation history log — deliberately out of scope for v1, see
   `plan/05-ADMIN-UI.md` §5.
+- **No protection against staging copies yet.** A staging site or any
+  other copy of this network's database (made by your host, a
+  migration or backup plugin, or LocalWP) carries the same credentials
+  and bucket settings, so it can push to, back up, restore and delete
+  from the live buckets. Until Phase 8 is built
+  (`plan/12-STAGING-AND-DISASTER-RECOVERY.md` Part B), deactivate this
+  plugin on staging copies, or clear their credentials.
 
 ## What this plugin does not do
 

@@ -8,6 +8,7 @@ use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
+use NetworkMediaOffload\Services\AttachmentAuditor;
 use NetworkMediaOffload\Services\DerivativeRegenerationService;
 use NetworkMediaOffload\Services\ExistingMediaPushService;
 use NetworkMediaOffload\Services\LocalCleanupService;
@@ -34,6 +35,8 @@ final class SiteSettingsController
     private const RETRY_DELETE_NONCE_ACTION = 'network_media_offload_retry_delete';
     private const REMOVE_MISSING_ACTION = 'network_media_offload_remove_missing';
     private const REMOVE_MISSING_NONCE_ACTION = 'network_media_offload_remove_missing';
+    private const RESTORE_FROM_BACKUP_ACTION = 'network_media_offload_restore_from_backup';
+    private const RESTORE_FROM_BACKUP_NONCE_ACTION = 'network_media_offload_restore_from_backup';
 
     // Shared by every AJAX action on this screen — existing-media push
     // and retry-all's candidates/start/tick/stop are all gated by the
@@ -51,7 +54,8 @@ final class SiteSettingsController
         private readonly SiteAuditService $siteAuditService = new SiteAuditService(),
         private readonly PullMediaService $pullMediaService = new PullMediaService(),
         private readonly DerivativeRegenerationService $derivativeRegenerationService = new DerivativeRegenerationService(),
-        private readonly MediaJobRepository $jobs = new MediaJobRepository()
+        private readonly MediaJobRepository $jobs = new MediaJobRepository(),
+        private readonly AttachmentAuditor $attachmentAuditor = new AttachmentAuditor()
     ) {
     }
 
@@ -61,6 +65,7 @@ final class SiteSettingsController
         add_action('admin_post_network_media_offload_save_site_settings', [$this, 'handleSaveSettings']);
         add_action('admin_post_' . self::RETRY_DELETE_ACTION, [$this, 'handleRetryDelete']);
         add_action('admin_post_' . self::REMOVE_MISSING_ACTION, [$this, 'handleRemoveMissing']);
+        add_action('admin_post_' . self::RESTORE_FROM_BACKUP_ACTION, [$this, 'handleRestoreFromBackup']);
         add_action('wp_ajax_network_media_offload_existing_push_candidates', [$this, 'handleExistingPushCandidates']);
         add_action('wp_ajax_network_media_offload_start_existing_push', [$this, 'handleStart']);
         add_action('wp_ajax_network_media_offload_tick_existing_push', [$this, 'handleTick']);
@@ -172,7 +177,7 @@ final class SiteSettingsController
                 'error' => __('Something went wrong. Try reloading this page.', 'network-media-offload'),
                 'auditTitle' => __('Audit this site', 'network-media-offload'),
                 'auditReviewIntro' => __(
-                    'Checks every offloaded attachment against both this server and the bucket. Nothing is changed automatically beyond correcting an out-of-date status — anything that needs a real action (pushing again, or removing an attachment with nothing left anywhere) shows up afterward with its own button. Uncheck anything you want to skip.',
+                    'Checks every file of every offloaded attachment (and any found missing before) against both this server and the bucket. A file missing from the bucket is copied back from the backup bucket when it has one. Nothing is ever overwritten, and anything that needs a real action (pushing again, restoring a replaced file, or removing an attachment with nothing left anywhere) shows up afterward with its own button. Uncheck anything you want to skip.',
                     'network-media-offload'
                 ),
                 'auditProgress' => __('%1$d of %2$d checked (%3$d could not be checked)', 'network-media-offload'),
@@ -191,7 +196,11 @@ final class SiteSettingsController
                 'regenerateProgress' => __('%1$d of %2$d done (%3$d failed)', 'network-media-offload'),
                 'colSizesMissing' => __('Sizes missing locally', 'network-media-offload'),
                 'confirmRemoveMissing' => __(
-                    'This attachment has no file on this server and no file in the bucket — there is nothing left anywhere to recover. Remove it from the Media Library? This cannot be undone.',
+                    'This attachment has files that are not on this server, in the bucket, or in the backup — there is nothing left anywhere to recover them from. Remove it from the Media Library? This cannot be undone.',
+                    'network-media-offload'
+                ),
+                'confirmRestoreFromBackup' => __(
+                    'The bucket now holds a different file where this attachment\'s file should be. It may belong to another attachment, for example after a database restore. Replace it with this attachment\'s copy from the backup? The file being replaced is not backed up by this action.',
                     'network-media-offload'
                 ),
             ],
@@ -224,10 +233,10 @@ final class SiteSettingsController
             'auditInProgress' => $this->siteAuditService->progress($blogId),
             'pullInProgress' => $this->pullMediaService->progress($blogId),
             'regenerateInProgress' => $this->derivativeRegenerationService->progress($blogId),
-            // Cheap now that has_local_copy is a stored column — a
-            // plain indexed count, not the filesystem scan the actual
-            // candidates() list needs (see LocalCleanupService).
-            'cleanupCandidateCount' => count($this->objects->findAttachmentIdsForStatusFilter($blogId, 'offloaded_local_intact')),
+            // Cheap now that has_local_copy is a stored column — indexed
+            // queries, not the filesystem scan the actual candidates()
+            // list needs (see LocalCleanupService).
+            'cleanupCandidateCount' => count($this->localCleanupService->eligibleAttachmentIds($blogId)),
             'pageSlug' => self::PAGE_SLUG,
             'saveNonceAction' => self::SAVE_NONCE_ACTION,
             'justUpdated' => isset($_GET['updated']),
@@ -375,6 +384,50 @@ final class SiteSettingsController
             // This fires DeleteAttachmentSubscriber the normal way, but
             // there's nothing left in the bucket for it to find.
             wp_delete_attachment($attachmentId, true);
+        }
+
+        wp_safe_redirect(add_query_arg(
+            ['page' => self::PAGE_SLUG, 'updated' => '1'],
+            admin_url('upload.php')
+        ));
+        exit;
+    }
+
+    /**
+     * The "Missing" section's **Restore from backup** link, offered only
+     * where the audit found a different file at one of the attachment's
+     * keys. The one place the plugin overwrites an object whose content
+     * doesn't match its record, so it needs the admin's confirmation
+     * (`confirmRestoreFromBackup`). See
+     * plan/12-STAGING-AND-DISASTER-RECOVERY.md A2.
+     */
+    public static function buildRestoreFromBackupUrl(int $attachmentId): string
+    {
+        return wp_nonce_url(
+            add_query_arg(
+                ['action' => self::RESTORE_FROM_BACKUP_ACTION, 'attachment_id' => $attachmentId],
+                admin_url('admin-post.php')
+            ),
+            self::RESTORE_FROM_BACKUP_NONCE_ACTION
+        );
+    }
+
+    public function handleRestoreFromBackup(): void
+    {
+        if (! current_user_can('manage_options')) {
+            wp_die(esc_html__('You do not have permission to do this.', 'network-media-offload'));
+        }
+
+        check_admin_referer(self::RESTORE_FROM_BACKUP_NONCE_ACTION);
+
+        $blogId = get_current_blog_id();
+        $attachmentId = isset($_GET['attachment_id']) ? absint($_GET['attachment_id']) : 0;
+        $mediaObject = $attachmentId > 0 ? $this->objects->findByAttachment($blogId, $attachmentId) : null;
+
+        // Only for the exact finding this was offered for; a stale link
+        // does nothing.
+        if ($mediaObject !== null && $mediaObject->status === 'missing' && $mediaObject->lastErrorCode === 'different_file') {
+            $this->attachmentAuditor->restoreFromBackup($blogId, $attachmentId);
         }
 
         wp_safe_redirect(add_query_arg(

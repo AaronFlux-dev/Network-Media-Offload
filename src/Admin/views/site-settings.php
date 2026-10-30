@@ -164,10 +164,13 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
                     $cleanupCandidateCount
                 );
             } else {
-                esc_html_e('Nothing to clean up right now — every offloaded file\'s local copy has already been removed.', 'network-media-offload');
+                esc_html_e('Nothing to clean up right now.', 'network-media-offload');
             }
         ?>
         <?php esc_html_e('Removing them here never touches the bucket copy.', 'network-media-offload'); ?>
+        <?php if ($networkSettings->hasBackup()) : ?>
+            <?php esc_html_e('Files not yet copied to the backup bucket keep their local copy until the next backup, so every file is always in two places.', 'network-media-offload'); ?>
+        <?php endif; ?>
     </p>
     <button type="button" class="button" id="nmo-start-local-cleanup" <?php disabled($cleanupCandidateCount === 0); ?>>
         <?php esc_html_e('Free local disk space', 'network-media-offload'); ?>
@@ -175,7 +178,7 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
 
     <h2><?php esc_html_e('Reconciliation', 'network-media-offload'); ?></h2>
     <p class="description">
-        <?php esc_html_e('These check (or repair) drift that can happen outside this plugin entirely — a file deleted directly from the bucket, or from this server, by something other than this plugin. Nothing is changed automatically beyond correcting an out-of-date status; anything that needs a real action gets its own button afterward.', 'network-media-offload'); ?>
+        <?php esc_html_e('These check (or repair) drift that can happen outside this plugin entirely — a file deleted directly from the bucket, or from this server, by something other than this plugin. The audit copies a file missing from the bucket back from the backup bucket when one is set up; beyond that, nothing is changed automatically except an out-of-date status, and anything that needs a real action gets its own button afterward.', 'network-media-offload'); ?>
     </p>
     <p>
         <button type="button" class="button" id="nmo-start-audit">
@@ -192,24 +195,35 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
     <?php if ($missing !== []) : ?>
         <h2><?php esc_html_e('Missing', 'network-media-offload'); ?></h2>
         <p class="description">
-            <?php esc_html_e('These attachments have no file on this server and no file in the bucket — found by "Audit this site." There is nothing left anywhere for this plugin to recover.', 'network-media-offload'); ?>
+            <?php esc_html_e('Found by "Audit this site." Either a file is on neither this server, the bucket, nor the backup, or the bucket now holds a different file at its location, which is never overwritten without your confirmation. Running the audit again re-checks these.', 'network-media-offload'); ?>
         </p>
         <table class="widefat">
             <thead>
                 <tr>
                     <th><?php esc_html_e('File', 'network-media-offload'); ?></th>
-                    <th><?php esc_html_e('Remove', 'network-media-offload'); ?></th>
+                    <th><?php esc_html_e('What the audit found', 'network-media-offload'); ?></th>
+                    <th><?php esc_html_e('Action', 'network-media-offload'); ?></th>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach ($missing as $mediaObject) : ?>
                     <tr>
                         <td><?php echo esc_html(get_the_title($mediaObject->attachmentId) ?: ('#' . $mediaObject->attachmentId)); ?></td>
+                        <td><?php echo esc_html((string) $mediaObject->lastErrorMessage); ?></td>
                         <td>
-                            <a class="button button-small nmo-remove-missing-link"
-                                href="<?php echo esc_url(SiteSettingsController::buildRemoveMissingUrl($mediaObject->attachmentId)); ?>">
-                                <?php esc_html_e('Remove attachment', 'network-media-offload'); ?>
-                            </a>
+                            <?php if ($mediaObject->lastErrorCode === 'different_file') : ?>
+                                <?php if ($networkSettings->hasBackup()) : ?>
+                                    <a class="button button-small nmo-restore-from-backup-link"
+                                        href="<?php echo esc_url(SiteSettingsController::buildRestoreFromBackupUrl($mediaObject->attachmentId)); ?>">
+                                        <?php esc_html_e('Restore from backup', 'network-media-offload'); ?>
+                                    </a>
+                                <?php endif; ?>
+                            <?php else : ?>
+                                <a class="button button-small nmo-remove-missing-link"
+                                    href="<?php echo esc_url(SiteSettingsController::buildRemoveMissingUrl($mediaObject->attachmentId)); ?>">
+                                    <?php esc_html_e('Remove attachment', 'network-media-offload'); ?>
+                                </a>
+                            <?php endif; ?>
                         </td>
                     </tr>
                 <?php endforeach; ?>

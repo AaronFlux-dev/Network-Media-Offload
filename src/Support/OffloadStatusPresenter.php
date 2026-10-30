@@ -39,7 +39,7 @@ final class OffloadStatusPresenter
             // Phase 6's audit found this attachment's file in neither
             // the local uploads directory nor the bucket — see
             // plan/07-OPEN-QUESTIONS.md #47.
-            'missing' => __('Missing (not found locally or in the bucket)', 'network-media-offload'),
+            'missing' => __('Missing (a file could not be found or recovered; see the audit results)', 'network-media-offload'),
             default => __('Not yet pushed', 'network-media-offload'),
         };
     }

@@ -34,16 +34,16 @@ final class SiteAuditService
     }
 
     /**
-     * Every currently-offloaded attachment on this site — cheap to
-     * list (no disk/bucket scanning here; that's the job's own work),
-     * unlike `PullMediaService`/`DerivativeRegenerationService`'s
-     * candidate lists.
+     * Every offloaded attachment on this site, plus any an earlier audit
+     * marked missing — cheap to list (no disk/bucket scanning here;
+     * that's the job's own work), unlike `PullMediaService`/
+     * `DerivativeRegenerationService`'s candidate lists.
      *
      * @return array<int, array{id: int, label: string, type: string, detail: string}>
      */
     public function candidates(int $blogId): array
     {
-        $attachmentIds = $this->objects->findOffloadedAttachmentIdsForSite($blogId);
+        $attachmentIds = $this->objects->findAuditableAttachmentIdsForSite($blogId);
 
         switch_to_blog($blogId);
 

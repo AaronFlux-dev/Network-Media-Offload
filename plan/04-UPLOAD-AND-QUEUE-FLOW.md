@@ -217,11 +217,16 @@ full reasoning.
 
 ### Audit this site
 
-Checks every currently-`offloaded` attachment's **main file only**
-(not derivatives — see #47) against both local disk and the bucket.
-Planned for Phase 7 completion: every file by ETag, and recovery from
-the backup bucket instead of `missing` when a backup copy exists. See
-`12-STAGING-AND-DISASTER-RECOVERY.md` Part A.
+Phase 6 built this to check each attachment's **main file only**
+(#47). Since Phase 7 completion it checks every current file (original
+and derivatives) by ETag. It also re-checks attachments already
+`missing`, and copies a file lost from the bucket back from the backup
+bucket. It confirms the bucket exists before trusting any 404, and
+never overwrites a different file. The table below is the Phase 6
+behavior, still what happens with no backup bucket configured. The
+current outcome rules are in `12-STAGING-AND-DISASTER-RECOVERY.md`
+A2/A8. **Audit all sites using this bucket** (network screen) queues
+the same job for every site with files in one bucket.
 
 ```text
 For each offloaded attachment on this site:

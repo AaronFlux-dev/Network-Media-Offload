@@ -108,6 +108,20 @@ competing for attention inside Settings' own submenu list)
   running the same restore again resumes it. Restoring the matching
   site/database backup is a separate step outside this plugin; this
   only ever restores the bucket. See `plan/07-OPEN-QUESTIONS.md` #53.
+  Only runs made with the current backup bucket, and none from before
+  it was last found emptied, are listed (Phase 7 completion).
+- **Audit all sites using a bucket (Phase 7 completion)**: shown once
+  any bucket has tracked files, with or without backup. A bucket
+  dropdown and a button that queues the per-site audit for every site
+  with files in that bucket, then the shared no-review-table progress
+  popup ("Checked N of M"). Stop only stops watching. This is the
+  recovery action after files were deleted from a bucket outside
+  WordPress, or a bucket was re-created empty. See
+  `12-STAGING-AND-DISASTER-RECOVERY.md` A4.
+- **Backup history reset notice (Phase 7 completion)**: for seven days
+  after the backup bucket was found emptied or replaced, a warning
+  explains that everything is being copied into it again and older
+  restore points are gone.
 
 ## 3. Per-Site screen (each connected site's own admin)
 
@@ -171,15 +185,20 @@ this menu and related Media Library controls.
 - **Reconciliation** section (Phase 6): three on-demand buttons, each
   opening the same shape of review-table-then-progress-popup as every
   other action on this screen —
-  - **Audit this site** — checks every offloaded attachment's main
-    file against local disk and the bucket, silently correcting
-    `has_local_copy` where nothing's actually wrong, surfacing a
-    **Push to bucket**-eligible row (reverted to "Not yet pushed")
-    when the bucket copy is gone but the local file isn't, and a
-    **Remove attachment** row (status "Missing") when neither exists
-    anywhere. No automatic repair action — every outcome that needs
-    one becomes a row with its own button, not something the audit
-    does on its own.
+  - **Audit this site** — checks every file of every offloaded (or
+    previously missing) attachment against local disk and the bucket
+    by content, silently correcting `has_local_copy` where nothing's
+    actually wrong, and copying a file lost from the bucket back from
+    the backup bucket when one holds it (Phase 7 completion: the one
+    repair it does on its own, since it only ever writes into an empty
+    location and is checked by ETag). Otherwise it surfaces a **Push to
+    bucket**-eligible row (reverted to "Not yet pushed") when the local
+    file is still there, and a **Remove attachment** row (status
+    "Missing") when no copy exists anywhere. The **Missing** section
+    shows what the audit found for each row. Where the bucket holds a
+    different file at the attachment's location, the row offers
+    **Restore from backup** (a `confirm()` first; the only action in
+    this plugin that overwrites a bucket object) instead of Remove.
   - **Pull media back to server** — downloads any file verified in the
     bucket but missing locally, back to its original path. Never
     touches the bucket copy.

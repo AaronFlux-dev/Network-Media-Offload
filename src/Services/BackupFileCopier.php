@@ -15,13 +15,18 @@ if (! defined('ABSPATH')) {
 }
 
 /**
- * The three per-file bucket operations Phase 7 is built from, shared by
- * the backup sweep and the restore so neither has its own copy of "how
- * to move a file in or out of the backup bucket." Every copy is
+ * The per-file bucket operations Phase 7 is built from, shared by the
+ * backup sweep, the restore and the audit so none has its own copy of
+ * "how to move a file in or out of the backup bucket." Every copy is
  * server-side (`SpacesClient::copy()`) and is only trusted once the new
  * object's ETag matches the MD5 this plugin recorded when it first
  * verified the file — the same check a push uses (Safety Rule 1). See
  * plan/07-OPEN-QUESTIONS.md #53.
+ *
+ * Nothing here deletes or overwrites an object without first checking it
+ * is the file the row describes (Safety Rule 12): a row can be out of
+ * date after a database restore, or the bucket changed outside the
+ * plugin. See plan/12-STAGING-AND-DISASTER-RECOVERY.md A5.
  *
  * Each method returns false instead of throwing: a file that fails is
  * left exactly as it was, and the next sweep (or a re-run restore)
@@ -29,8 +34,19 @@ if (! defined('ABSPATH')) {
  */
 final class BackupFileCopier
 {
+    public const RECOVER_DONE = 'recovered';
+    public const RECOVER_NO_COPY = 'no_copy';
+    public const RECOVER_OCCUPIED = 'occupied';
+    public const RECOVER_ERROR = 'error';
+
     /** @var array<string, SpacesClient> */
     private array $clients = [];
+
+    /** @var array<string, array<int, string>> dated archive folders per source bucket, newest first */
+    private array $archiveDates = [];
+
+    /** @var array<string, bool> backup buckets confirmed to exist this request */
+    private array $reachable = [];
 
     /**
      * @param (\Closure(NetworkSettings, string): SpacesClient)|null $clientFactory
@@ -45,10 +61,30 @@ final class BackupFileCopier
     /**
      * Copies a verified, live file into `<source>/current/` and records
      * `backed_up_at`, so the sweep never copies it again.
+     *
+     * The live object is checked first: a copy overwrites whatever
+     * `current/` held for this key, so copying a file that doesn't match
+     * the row (gone, or replaced outside the plugin) would replace a good
+     * backup with the wrong bytes before the ETag check could catch it.
+     * Such a row is left for the audit, and retried by the next backup.
      */
     public function mirror(NetworkSettings $settings, MediaObjectFile $file): bool
     {
         try {
+            $live = $this->client($settings, $file->bucketName)->head($file->objectKey);
+
+            if ($live === null || ! self::copyMatches($live['etag'], $file)) {
+                error_log(sprintf(
+                    '[network-media-offload] Backup mirror skipped for file %d (%s/%s): the live object is %s. Run the audit for this site.',
+                    $file->id,
+                    $file->bucketName,
+                    $file->objectKey,
+                    $live === null ? 'missing' : 'a different file'
+                ));
+
+                return false;
+            }
+
             $etag = $this->client($settings, $settings->backupBucketName)->copy(
                 $file->bucketName,
                 $file->objectKey,
@@ -95,11 +131,20 @@ final class BackupFileCopier
         try {
             if (! $this->archiveCopyIsGood($backup, $file)) {
                 $archivedAt = current_time('mysql');
-                $etag = $backup->copy(
-                    $file->bucketName,
-                    $file->objectKey,
-                    ObjectKeyGenerator::backupArchive($file->bucketName, $archivedAt, $file->id, $file->objectKey)
-                );
+
+                try {
+                    $etag = $backup->copy(
+                        $file->bucketName,
+                        $file->objectKey,
+                        ObjectKeyGenerator::backupArchive($file->bucketName, $archivedAt, $file->id, $file->objectKey)
+                    );
+                } catch (\Throwable $exception) {
+                    if (SpacesClient::isMissingObject($exception)) {
+                        return $this->retireAlreadyGone($settings, $file);
+                    }
+
+                    throw $exception;
+                }
 
                 // Not recorded means a restore could never find this
                 // copy, so the live file must not be deleted.
@@ -140,7 +185,28 @@ final class BackupFileCopier
         }
 
         try {
-            $etag = $this->client($settings, $file->bucketName)->copy(
+            // A file already at this key is either this one (an earlier
+            // attempt copied it but didn't record it) or something this
+            // database doesn't know about, which is never overwritten.
+            $live = $this->client($settings, $file->bucketName)->head($file->objectKey);
+
+            if ($live !== null) {
+                if (! self::copyMatches($live['etag'], $file)) {
+                    error_log(sprintf(
+                        '[network-media-offload] Restore left %s/%s alone: a different file is already there.',
+                        $file->bucketName,
+                        $file->objectKey
+                    ));
+
+                    return false;
+                }
+
+                $this->objectFiles->markRestored($file->id);
+
+                return true;
+            }
+
+                $etag = $this->client($settings, $file->bucketName)->copy(
                 $settings->backupBucketName,
                 ObjectKeyGenerator::backupArchive($file->bucketName, $file->archivedAt, $file->id, $file->objectKey),
                 $file->objectKey,
@@ -157,6 +223,169 @@ final class BackupFileCopier
         $this->objectFiles->markRestored($file->id);
 
         return true;
+    }
+
+    /**
+     * Copies a file the live bucket has lost back from the backup, public
+     * again, for the audit. Only into an empty key unless `$overwrite`
+     * (the admin's confirmed "Restore from backup"): a different file at
+     * the key may belong to an attachment this database doesn't know
+     * about. See plan/12-STAGING-AND-DISASTER-RECOVERY.md A2/A3.
+     *
+     * @return string one of the RECOVER_* constants
+     */
+    public function recover(NetworkSettings $settings, MediaObjectFile $file, bool $overwrite = false): string
+    {
+        if (! $settings->hasBackup()) {
+            return self::RECOVER_NO_COPY;
+        }
+
+        $live = $this->client($settings, $file->bucketName);
+
+        try {
+            $existing = $live->head($file->objectKey);
+
+            if ($existing !== null && self::copyMatches($existing['etag'], $file)) {
+                $this->objectFiles->markFound($file->id, $file->backedUpAt !== null);
+
+                return self::RECOVER_DONE;
+            }
+
+            if ($existing !== null && ! $overwrite) {
+                return self::RECOVER_OCCUPIED;
+            }
+
+            $source = $this->findBackupCopy($settings, $file);
+
+            if ($source === null) {
+                return self::RECOVER_NO_COPY;
+            }
+
+            $etag = $live->copy($settings->backupBucketName, $source['key'], $file->objectKey, true);
+        } catch (\Throwable $exception) {
+            self::failed('recovery', $file, $exception);
+
+            return self::RECOVER_ERROR;
+        }
+
+        if (! self::copyMatches($etag, $file)) {
+            return self::RECOVER_ERROR;
+        }
+
+        $this->objectFiles->markFound($file->id, $source['date'] === null);
+
+        return self::RECOVER_DONE;
+    }
+
+    /**
+     * Where the backup bucket holds this exact file, checked by ETag: the
+     * `current/` mirror first, then this row's own archive folders,
+     * newest first. The archive is searched by folder rather than by the
+     * row's `archived_at`, because after a database restore that column
+     * no longer records archives made since. Throws if the backup bucket
+     * can't be read.
+     *
+     * @return array{key: string, date: ?string}|null `date` is the archive
+     *     folder's date, or null for the `current/` mirror
+     */
+    public function findBackupCopy(NetworkSettings $settings, MediaObjectFile $file): ?array
+    {
+        $backup = $this->client($settings, $settings->backupBucketName);
+
+        // A missing backup bucket would otherwise read as "no copy" and
+        // get a recoverable file marked missing.
+        if (! ($this->reachable[$settings->backupBucketName] ??= $backup->bucketExists())) {
+            throw new \RuntimeException(sprintf('The backup bucket "%s" could not be found.', $settings->backupBucketName));
+        }
+
+        $currentKey = ObjectKeyGenerator::backupCurrent($file->bucketName, $file->objectKey);
+        $current = $backup->head($currentKey);
+
+        if ($current !== null && self::copyMatches($current['etag'], $file)) {
+            return ['key' => $currentKey, 'date' => null];
+        }
+
+        foreach ($this->archiveDates($backup, $file->bucketName) as $date) {
+            $archiveKey = ObjectKeyGenerator::backupArchive($file->bucketName, $date, $file->id, $file->objectKey);
+            $archived = $backup->head($archiveKey);
+
+            if ($archived !== null && self::copyMatches($archived['etag'], $file)) {
+                return ['key' => $archiveKey, 'date' => $date];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * An `obsolete` row whose live object no longer exists: deleted
+     * outside the plugin, or this database is older than the bucket and
+     * the file was archived since. Without this, the sweep would fail on
+     * it every run forever. A backup copy found for it becomes its
+     * archive record (the restore can still bring it back); with none
+     * anywhere it is marked `missing` and logged.
+     */
+    private function retireAlreadyGone(NetworkSettings $settings, MediaObjectFile $file): bool
+    {
+        $backup = $this->client($settings, $settings->backupBucketName);
+        $source = $this->findBackupCopy($settings, $file);
+
+        if ($source === null) {
+            $this->objectFiles->markMissing($file->id);
+            error_log(sprintf(
+                '[network-media-offload] Backup: file %d (%s/%s) was already gone from the live bucket, with no backup copy anywhere.',
+                $file->id,
+                $file->bucketName,
+                $file->objectKey
+            ));
+
+            return false;
+        }
+
+        if ($source['date'] !== null) {
+            // An archive made under a database that no longer records
+            // it. Its time of day is unknown, so the end of that day is
+            // used: a restore to a point that day then brings the file
+            // back rather than leave it missing.
+            $archivedAt = $source['date'] . ' 23:59:59';
+        } else {
+            $archivedAt = current_time('mysql');
+            $etag = $backup->copy(
+                $settings->backupBucketName,
+                $source['key'],
+                ObjectKeyGenerator::backupArchive($file->bucketName, $archivedAt, $file->id, $file->objectKey)
+            );
+
+            if (! self::copyMatches($etag, $file)) {
+                return false;
+            }
+        }
+
+        if (! $this->objectFiles->markArchived($file->id, $archivedAt)) {
+            return false;
+        }
+
+        $this->objectFiles->markDeleted($file->id);
+
+        return true;
+    }
+
+    /**
+     * @return array<int, string> `Y-m-d` folder names under this source
+     *     bucket's `archive/`, newest first; listed once per request
+     */
+    private function archiveDates(SpacesClient $backup, string $sourceBucket): array
+    {
+        if (! isset($this->archiveDates[$sourceBucket])) {
+            $dates = array_values(array_filter(
+                $backup->listFolders(ObjectKeyGenerator::backupArchivePrefix($sourceBucket)),
+                static fn (string $folder) => preg_match('/^\d{4}-\d{2}-\d{2}$/', $folder) === 1
+            ));
+            rsort($dates);
+            $this->archiveDates[$sourceBucket] = $dates;
+        }
+
+        return $this->archiveDates[$sourceBucket];
     }
 
     /**

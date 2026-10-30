@@ -2352,4 +2352,17 @@ subsite's WordPress timezone setting, not the server's clock, so "same
 server" doesn't settle it. Open as D4 in
 `12-STAGING-AND-DISASTER-RECOVERY.md`.
 
-*Open decisions:* D1 to D5 in `12-STAGING-AND-DISASTER-RECOVERY.md` §7.
+*Open decisions:* D2 to D5 in `12-STAGING-AND-DISASTER-RECOVERY.md` §7.
+D1 (local copies wait for the backup) was decided as recommended and
+built with Part A.
+
+*Part A built (2026-10-30).* Everything in A1–A6, with the differences
+recorded in `12-STAGING-AND-DISASTER-RECOVERY.md` A8. The main one:
+hiding older restore points on every backup bucket change also hid
+good ones after switching away and back. The fix records each run's
+backup bucket (database version 1.9.2) and offers only runs made with
+the current one. Found while extending
+`tests/Integration/backup-admin-entry-points.php`, whose restore step
+runs after exactly such a switch. The lock-name collision between two
+installs on one MySQL server belongs with Part B (E1), where the
+install fingerprint it needs is introduced.

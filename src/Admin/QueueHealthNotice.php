@@ -7,6 +7,7 @@ namespace NetworkMediaOffload\Admin;
 use NetworkMediaOffload\Persistence\BackupRunRepository;
 use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Services\BackupSweepService;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -28,6 +29,7 @@ final class QueueHealthNotice
     private const DEFAULT_STALE_MINUTES = 30;
     // A day plus a couple of hours' slack for cron arriving late.
     private const BACKUP_OVERDUE_HOURS = 26;
+    private const HISTORY_RESET_NOTICE_DAYS = 7;
 
     public function __construct(
         private readonly MediaJobRepository $jobs = new MediaJobRepository(),
@@ -77,6 +79,22 @@ final class QueueHealthNotice
 
         if (! $settings->hasBackup()) {
             return;
+        }
+
+        $resetAt = BackupSweepService::backupHistoryResetAt();
+
+        if ($resetAt !== null && strtotime(current_time('mysql')) - strtotime($resetAt) < self::HISTORY_RESET_NOTICE_DAYS * DAY_IN_SECONDS) {
+            printf(
+                '<div class="notice notice-warning"><p>%s</p></div>',
+                esc_html(sprintf(
+                    /* translators: %s: date and time */
+                    __(
+                        'Network Media Offload: the backup bucket\'s history was reset on %s (it was changed, or it no longer held files it held before). Every file is being copied into it again, and restore points from before then are no longer offered because the archive copies they need are gone.',
+                        'network-media-offload'
+                    ),
+                    $resetAt
+                ))
+            );
         }
 
         $latest = $this->backupRuns->latestFinished();

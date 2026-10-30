@@ -80,6 +80,65 @@ final class MediaObjectFileRepository
     }
 
     /**
+     * The current file set the audit checks: verified files, plus any
+     * an earlier audit marked `missing`, so a file once given up on is
+     * looked for again now that a backup copy may exist. See
+     * plan/12-STAGING-AND-DISASTER-RECOVERY.md A1.
+     *
+     * @return array<int, MediaObjectFile>
+     */
+    public function getTrackedForRevision(int $mediaObjectId, int $revision): array
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_results($wpdb->prepare(
+            'SELECT * FROM ' . Tables::objectFiles() . " WHERE media_object_id = %d AND revision = %d AND status IN ('verified', 'missing')",
+            $mediaObjectId,
+            $revision
+        ), ARRAY_A);
+
+        return array_map(fn (array $row) => $this->fromRow($row), $rows);
+    }
+
+    /**
+     * Whether every current file of this attachment has a copy in the
+     * backup bucket — the condition for removing its local copy while
+     * backup is configured, so a new file is never in only one place.
+     * See plan/12-STAGING-AND-DISASTER-RECOVERY.md A6.
+     */
+    public function allBackedUp(int $mediaObjectId, int $revision): bool
+    {
+        global $wpdb;
+
+        $row = $wpdb->get_row($wpdb->prepare(
+            'SELECT COUNT(*) AS total, SUM(backed_up_at IS NULL) AS pending FROM ' . Tables::objectFiles() . "
+             WHERE media_object_id = %d AND revision = %d AND status = 'verified'",
+            $mediaObjectId,
+            $revision
+        ), ARRAY_A);
+
+        return is_array($row) && (int) $row['total'] > 0 && (int) $row['pending'] === 0;
+    }
+
+    /**
+     * The verified file most recently mirrored into the backup bucket:
+     * its `current/` copy must still be there unless the backup bucket
+     * was emptied or replaced.
+     */
+    public function findLatestMirrored(string $backupBucket): ?MediaObjectFile
+    {
+        global $wpdb;
+
+        $row = $wpdb->get_row($wpdb->prepare(
+            'SELECT * FROM ' . Tables::objectFiles() . " WHERE status = 'verified' AND backed_up_at IS NOT NULL
+             AND bucket_name <> '' AND bucket_name <> %s ORDER BY backed_up_at DESC, id DESC LIMIT 1",
+            $backupBucket
+        ), ARRAY_A);
+
+        return is_array($row) ? $this->fromRow($row) : null;
+    }
+
+    /**
      * Used only when the owning media objects' site has just been
      * deleted (SiteDeletedSubscriber) — these rows are this plugin's
      * own bookkeeping, not remote bucket content.
@@ -296,6 +355,19 @@ final class MediaObjectFileRepository
     }
 
     /**
+     * Copied back into the live bucket by the audit (or found there
+     * after all). `backed_up_at` is only kept when the copy came from
+     * the `current/` mirror, which is then still in place; a file brought
+     * back from an archive folder is mirrored again by the next backup.
+     */
+    public function markFound(int $id, bool $mirrorStillInPlace): void
+    {
+        $mirrorStillInPlace
+            ? $this->update($id, ['status' => 'verified'], ['%s'])
+            : $this->update($id, ['status' => 'verified', 'backed_up_at' => null], ['%s', '%s']);
+    }
+
+    /**
      * Superseded or deleted files waiting to be archived, network-wide.
      * Paged by id so one sweep visits each row once, even ones that fail
      * — those stay `obsolete` and the next sweep retries them.
@@ -365,6 +437,47 @@ final class MediaObjectFileRepository
             'SELECT DISTINCT bucket_name FROM ' . Tables::objectFiles() . "
              WHERE bucket_name <> '' AND (backed_up_at IS NOT NULL OR archived_at IS NOT NULL)
              ORDER BY bucket_name"
+        );
+    }
+
+    /**
+     * Every attachment with a current file in this bucket that the audit
+     * should check — what "Audit all sites using this bucket" queues.
+     *
+     * @return array<int, array{blog_id: int, media_object_id: int, revision: int}>
+     */
+    public function findAuditTargetsInBucket(string $bucketName): array
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_results($wpdb->prepare(
+            'SELECT DISTINCT o.blog_id, o.id AS media_object_id, o.current_revision AS revision FROM ' . Tables::objects() . ' o
+             JOIN ' . Tables::objectFiles() . " f ON f.media_object_id = o.id AND f.revision = o.current_revision
+             WHERE o.status IN ('offloaded', 'missing') AND f.status IN ('verified', 'missing') AND f.bucket_name = %s
+             ORDER BY o.id",
+            $bucketName
+        ), ARRAY_A);
+
+        return array_map(static fn (array $row) => [
+            'blog_id' => (int) $row['blog_id'],
+            'media_object_id' => (int) $row['media_object_id'],
+            'revision' => (int) $row['revision'],
+        ], $rows);
+    }
+
+    /**
+     * Every live bucket this plugin has files in, for picking which one
+     * to audit.
+     *
+     * @return array<int, string>
+     */
+    public function bucketsInUse(): array
+    {
+        global $wpdb;
+
+        return $wpdb->get_col(
+            'SELECT DISTINCT bucket_name FROM ' . Tables::objectFiles() . "
+             WHERE bucket_name <> '' AND status IN ('verified', 'missing') ORDER BY bucket_name"
         );
     }
 

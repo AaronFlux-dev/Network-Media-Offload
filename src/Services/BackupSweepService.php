@@ -6,9 +6,12 @@ namespace NetworkMediaOffload\Services;
 
 use NetworkMediaOffload\Persistence\BackupRun;
 use NetworkMediaOffload\Persistence\BackupRunRepository;
+use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
+use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettings;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
 use NetworkMediaOffload\Support\NamedLock;
 use NetworkMediaOffload\Support\ObjectKeyGenerator;
@@ -37,12 +40,16 @@ final class BackupSweepService
     private const CRON_TIME_BUDGET_SECONDS = 20;
     private const CURSOR_TRANSIENT_PREFIX = 'network_media_offload_backup_cursor_';
     private const LOCK_NAME = 'backup_sweep';
+    private const HISTORY_RESET_OPTION = 'network_media_offload_backup_history_reset_at';
 
     public function __construct(
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
         private readonly BackupRunRepository $runs = new BackupRunRepository(),
         private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository(),
-        private readonly BackupFileCopier $copier = new BackupFileCopier()
+        private readonly BackupFileCopier $copier = new BackupFileCopier(),
+        private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
+        private readonly SiteSettingsRepository $siteSettings = new SiteSettingsRepository(),
+        private readonly MediaJobRepository $jobs = new MediaJobRepository()
     ) {
     }
 
@@ -65,7 +72,7 @@ final class BackupSweepService
             return __('A restore is running right now. Wait for it to finish, then run a backup.', 'network-media-offload');
         }
 
-        $this->runs->start('manual', $name !== '' ? $name : __('Manual backup', 'network-media-offload'), $note);
+        $this->runs->start('manual', $name !== '' ? $name : __('Manual backup', 'network-media-offload'), $note, $settings->backupBucketName);
 
         return $this->tick() ?? __('The backup could not be started. Try again.', 'network-media-offload');
     }
@@ -123,7 +130,12 @@ final class BackupSweepService
 
         $cursorKey = self::CURSOR_TRANSIENT_PREFIX . $run->id;
         $cursor = get_site_transient($cursorKey);
-        $cursor = is_array($cursor) ? $cursor : ['archive' => 0, 'mirror' => 0];
+
+        if (! is_array($cursor)) {
+            $cursor = ['archive' => 0, 'mirror' => 0];
+            $this->detectBackupBucketReset($settings);
+        }
+
         $mirrored = $archived = $failed = 0;
 
         $files = $this->objectFiles->findObsoleteForBackup($settings->backupBucketName, $cursor['archive'], self::BATCH_SIZE);
@@ -135,11 +147,20 @@ final class BackupSweepService
             }
         } else {
             $files = $this->objectFiles->findUnmirroredForBackup($settings->backupBucketName, $cursor['mirror'], self::BATCH_SIZE);
+            $mirroredObjects = [];
 
             foreach ($files as $file) {
-                $this->copier->mirror($settings, $file) ? $mirrored++ : $failed++;
+                if ($this->copier->mirror($settings, $file)) {
+                    $mirrored++;
+                    $mirroredObjects[$file->mediaObjectId] = true;
+                } else {
+                    $failed++;
+                }
+
                 $cursor['mirror'] = $file->id;
             }
+
+            $this->queueHeldLocalRemovals(array_keys($mirroredObjects));
         }
 
         $this->runs->addCounts($run->id, $mirrored, $archived, $failed);
@@ -209,7 +230,7 @@ final class BackupSweepService
                 return;
             }
 
-            $this->runs->start('scheduled', __('Scheduled backup', 'network-media-offload'), null);
+            $this->runs->start('scheduled', __('Scheduled backup', 'network-media-offload'), null, $settings->backupBucketName);
         }
 
         $deadline = microtime(true) + self::CRON_TIME_BUDGET_SECONDS;
@@ -269,6 +290,86 @@ final class BackupSweepService
             // Retried by the next run; nothing is lost by pruning late.
             error_log('[network-media-offload] Backup archive pruning failed: ' . $exception->getMessage());
         }
+    }
+
+    /**
+     * With backup configured, a site set to "remove local copy after
+     * verified" keeps each local copy until the file is also in the
+     * backup (plan/12-STAGING-AND-DISASTER-RECOVERY.md A6). Once this
+     * batch has mirrored an attachment's last file, its removal is queued
+     * as the same `remove_local_copy` job "Free local disk space" uses.
+     *
+     * @param array<int, int> $mediaObjectIds
+     */
+    private function queueHeldLocalRemovals(array $mediaObjectIds): void
+    {
+        foreach ($mediaObjectIds as $mediaObjectId) {
+            $mediaObject = $this->objects->findById($mediaObjectId);
+
+            if ($mediaObject === null
+                || ! $mediaObject->isOffloaded()
+                || $mediaObject->hasLocalCopy === false
+                || $this->siteSettings->get($mediaObject->blogId)->retentionPolicy !== 'remove_after_verified'
+                || ! $this->objectFiles->allBackedUp($mediaObject->id, $mediaObject->currentRevision)
+            ) {
+                continue;
+            }
+
+            $this->jobs->create($mediaObject->blogId, $mediaObject->id, $mediaObject->currentRevision, 'remove_local_copy');
+        }
+    }
+
+    /**
+     * The most recently mirrored file's `current/` copy must still exist.
+     * If the backup bucket is reachable and it doesn't, the bucket was
+     * emptied or replaced: everything is mirrored again, and restore
+     * points from before now are hidden, since their archive copies are
+     * gone too. See plan/12-STAGING-AND-DISASTER-RECOVERY.md A5.
+     */
+    private function detectBackupBucketReset(NetworkSettings $settings): void
+    {
+        $latest = $this->objectFiles->findLatestMirrored($settings->backupBucketName);
+
+        if ($latest === null) {
+            return;
+        }
+
+        try {
+            $backup = SpacesClient::forBucket($settings, $settings->backupBucketName);
+
+            // Unreachable is a different problem: every copy fails and
+            // the health notice says so. Nothing to conclude here.
+            if (! $backup->bucketExists() || $backup->head(ObjectKeyGenerator::backupCurrent($latest->bucketName, $latest->objectKey)) !== null) {
+                return;
+            }
+        } catch (\Throwable) {
+            return;
+        }
+
+        error_log(sprintf(
+            '[network-media-offload] The backup bucket "%s" no longer holds files it held before. Mirroring everything again; earlier restore points are no longer offered.',
+            $settings->backupBucketName
+        ));
+
+        self::recordBackupHistoryReset();
+        $this->objectFiles->clearBackedUp();
+    }
+
+    /**
+     * Restore points before this moment need archive copies that no
+     * longer exist (the backup bucket was emptied or changed), so they
+     * aren't offered.
+     */
+    public static function recordBackupHistoryReset(): void
+    {
+        update_site_option(self::HISTORY_RESET_OPTION, current_time('mysql'));
+    }
+
+    public static function backupHistoryResetAt(): ?string
+    {
+        $value = get_site_option(self::HISTORY_RESET_OPTION, '');
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     private function finish(BackupRun $run): void

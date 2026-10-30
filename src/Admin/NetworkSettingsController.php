@@ -10,6 +10,7 @@ use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Services\BackupRestoreService;
 use NetworkMediaOffload\Services\BackupSweepService;
+use NetworkMediaOffload\Services\NetworkAuditService;
 use NetworkMediaOffload\Services\QueueDrainService;
 use NetworkMediaOffload\Services\TestConnectionService;
 use NetworkMediaOffload\Support\ObjectKeyPreview;
@@ -34,6 +35,7 @@ final class NetworkSettingsController
     private const QUEUE_DRAIN_NONCE_ACTION = 'network_media_offload_queue_drain';
     private const BACKUP_NONCE_ACTION = 'network_media_offload_backup';
     private const RESTORE_NONCE_ACTION = 'network_media_offload_restore';
+    private const NETWORK_AUDIT_NONCE_ACTION = 'network_media_offload_network_audit';
 
     public function __construct(
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
@@ -42,7 +44,8 @@ final class NetworkSettingsController
         private readonly QueueDrainService $queueDrainService = new QueueDrainService(),
         private readonly BackupSweepService $backupSweepService = new BackupSweepService(),
         private readonly BackupRestoreService $backupRestoreService = new BackupRestoreService(),
-        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository()
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository(),
+        private readonly NetworkAuditService $networkAuditService = new NetworkAuditService()
     ) {
     }
 
@@ -61,6 +64,9 @@ final class NetworkSettingsController
         add_action('wp_ajax_network_media_offload_start_restore', [$this, 'handleStartRestore']);
         add_action('wp_ajax_network_media_offload_tick_restore', [$this, 'handleTickRestore']);
         add_action('wp_ajax_network_media_offload_stop_restore', [$this, 'handleStopRestore']);
+        add_action('wp_ajax_network_media_offload_start_network_audit', [$this, 'handleStartNetworkAudit']);
+        add_action('wp_ajax_network_media_offload_tick_network_audit', [$this, 'handleTickNetworkAudit']);
+        add_action('wp_ajax_network_media_offload_stop_network_audit', [$this, 'handleStopNetworkAudit']);
         add_action('admin_enqueue_scripts', [$this, 'maybeEnqueueAssets']);
     }
 
@@ -95,6 +101,7 @@ final class NetworkSettingsController
             'queueDrainNonce' => wp_create_nonce(self::QUEUE_DRAIN_NONCE_ACTION),
             'backupNonce' => wp_create_nonce(self::BACKUP_NONCE_ACTION),
             'restoreNonce' => wp_create_nonce(self::RESTORE_NONCE_ACTION),
+            'networkAuditNonce' => wp_create_nonce(self::NETWORK_AUDIT_NONCE_ACTION),
             'i18n' => [
                 'testing' => __('Testing…', 'network-media-offload'),
                 'testConnection' => __('Test Connection', 'network-media-offload'),
@@ -128,6 +135,10 @@ final class NetworkSettingsController
                 'restoreConfirm' => __("Restore the bucket \"%1\$s\" to how it was at %2\$s?\n\n%3\$d file(s) will be put back and %4\$d file(s) added since then will be removed from the bucket. Removed files are kept in the backup's archive for the retention period, not deleted outright.\n\nThis restores the bucket only. Run it BEFORE restoring your site's database backup for the same point in time. This plugin's records are stored in that database, so restoring the database first leaves this restore nothing to work from.", 'network-media-offload'),
                 'restoreProgress' => __('Put back %1$d file(s) and removed %2$d file(s). %3$d could not be processed. %4$d left.', 'network-media-offload'),
                 'restoreStopped' => __('Restore stopped. Running the same restore again picks up where this one left off.', 'network-media-offload'),
+                'networkAuditTitle' => __('Audit all sites using this bucket', 'network-media-offload'),
+                'networkAuditProgress' => __('Checked %1$d of %2$d attachment(s). %3$d could not be checked and will be retried.', 'network-media-offload'),
+                'networkAuditStopped' => __('Stopped watching. The queued checks keep running in the background until they finish.', 'network-media-offload'),
+                'networkAuditDone' => __('Finished. Each site\'s Network Media Offload screen lists anything that still needs attention under "Missing" or "Needs attention".', 'network-media-offload'),
             ],
         ]);
     }
@@ -164,6 +175,7 @@ final class NetworkSettingsController
             'secretKeyMasked' => $settings->secretKey !== '' ? Secrets::mask($settings->secretKey) : '',
             'restorableRuns' => $this->backupRestoreService->restorableRuns(),
             'restorableBuckets' => $this->backupRestoreService->restorableBuckets(),
+            'auditableBuckets' => $this->networkAuditService->buckets(),
             'justUpdated' => isset($_GET['updated']),
             'backupCheckError' => $this->takeBackupCheckError(),
         ];
@@ -237,7 +249,8 @@ final class NetworkSettingsController
         $this->saveDedicatedBuckets();
 
         // A different backup bucket starts empty, so every file has to be
-        // mirrored into it again.
+        // mirrored into it again. Runs made with the old one stop being
+        // offered for restore on their own (each run records its bucket).
         if ($backupBucketName !== '' && $backupBucketName !== $current->backupBucketName) {
             $this->objectFiles->clearBackedUp();
         }
@@ -433,7 +446,37 @@ final class NetworkSettingsController
     }
 
     /**
-     * The backup/restore services return progress on success or a
+     * "Audit all sites using this bucket" — same start/tick/stop trio.
+     * See plan/12-STAGING-AND-DISASTER-RECOVERY.md A4.
+     */
+    public function handleStartNetworkAudit(): void
+    {
+        AjaxGuard::requireCapability('manage_network_options', self::NETWORK_AUDIT_NONCE_ACTION);
+
+        $this->sendServiceResult($this->networkAuditService->start(
+            sanitize_text_field(wp_unslash((string) ($_POST['bucket'] ?? '')))
+        ));
+    }
+
+    public function handleTickNetworkAudit(): void
+    {
+        AjaxGuard::requireCapability('manage_network_options', self::NETWORK_AUDIT_NONCE_ACTION);
+
+        BatchAjaxResponses::tick(
+            $this->networkAuditService->tick(),
+            __('No audit is currently running.', 'network-media-offload')
+        );
+    }
+
+    public function handleStopNetworkAudit(): void
+    {
+        AjaxGuard::requireCapability('manage_network_options', self::NETWORK_AUDIT_NONCE_ACTION);
+
+        wp_send_json_success($this->networkAuditService->stop());
+    }
+
+    /**
+     * The backup/restore/audit services return progress on success or a
      * plain-language reason when they refuse to run.
      *
      * @param array<string, mixed>|string $result

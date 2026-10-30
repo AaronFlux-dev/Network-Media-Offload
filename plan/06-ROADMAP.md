@@ -250,7 +250,7 @@ runbook alone — understanding that this restores the bucket only, paired
 by the admin with their own separate site/database restore for the same
 point in time, run after it.
 
-### Phase 7 completion: recovery from backup (planned)
+### Phase 7 completion: recovery from backup (built)
 
 The built Phase 7 can only undo removals the plugin made itself. A file
 lost from the live bucket outside the plugin, with no local copy, is

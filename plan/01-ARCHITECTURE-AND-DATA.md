@@ -338,6 +338,14 @@ point turned out to be no harder than restoring to the most recent one.
   database restore, those rows no longer know about archives made after
   the restored date, but those folders still need to expire.
 
+**Phase 7 completion (database version 1.9.2):**
+`network_media_backup_runs.backup_bucket_name`, the backup bucket the
+run's archive copies went to. Restore only offers runs made with the
+current backup bucket. See `12-STAGING-AND-DISASTER-RECOVERY.md` A8.
+A network option, `network_media_offload_backup_history_reset_at`,
+records when the backup bucket was last found emptied. Restore points
+before it aren't offered.
+
 ## 7. Planned for Phase 8
 
 Not built yet. Design in `12-STAGING-AND-DISASTER-RECOVERY.md` Part B.

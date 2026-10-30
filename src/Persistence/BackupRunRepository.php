@@ -16,17 +16,18 @@ final class BackupRunRepository
      * makes a second concurrent start a silent no-op instead of a
      * database error printed into an AJAX response.
      */
-    public function start(string $triggeredBy, string $name, ?string $note): ?BackupRun
+    public function start(string $triggeredBy, string $name, ?string $note, string $backupBucketName): ?BackupRun
     {
         global $wpdb;
 
         $result = $wpdb->query($wpdb->prepare(
-            'INSERT IGNORE INTO ' . Tables::backupRuns() . " (started_at, triggered_by, name, note, status, active)
-             VALUES (%s, %s, %s, %s, 'running', 1)",
+            'INSERT IGNORE INTO ' . Tables::backupRuns() . " (started_at, triggered_by, name, note, status, backup_bucket_name, active)
+             VALUES (%s, %s, %s, %s, 'running', %s, 1)",
             current_time('mysql'),
             $triggeredBy,
             $name,
-            $note ?? ''
+            $note ?? '',
+            $backupBucketName
         ));
 
         if ($result !== 1) {
@@ -132,19 +133,21 @@ final class BackupRunRepository
 
     /**
      * Finished runs recent enough that every archive copy a restore to
-     * them would need is still inside the retention window — newest
-     * first. Older runs aren't offered at all rather than offered and
+     * them would need is still inside the retention window, and made with
+     * this backup bucket (the one their archive copies are in) — newest
+     * first. Other runs aren't offered at all rather than offered and
      * then only partly restorable.
      *
      * @return array<int, BackupRun>
      */
-    public function findRestorable(string $notBefore): array
+    public function findRestorable(string $notBefore, string $backupBucketName): array
     {
         global $wpdb;
 
         $rows = $wpdb->get_results($wpdb->prepare(
-            'SELECT * FROM ' . Tables::backupRuns() . ' WHERE active IS NULL AND completed_at IS NOT NULL AND completed_at >= %s ORDER BY completed_at DESC',
-            $notBefore
+            'SELECT * FROM ' . Tables::backupRuns() . ' WHERE active IS NULL AND completed_at IS NOT NULL AND completed_at >= %s AND backup_bucket_name = %s ORDER BY completed_at DESC',
+            $notBefore,
+            $backupBucketName
         ), ARRAY_A);
 
         return array_map(fn (array $row) => $this->fromRow($row), $rows);

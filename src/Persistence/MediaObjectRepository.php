@@ -148,6 +148,25 @@ final class MediaObjectRepository
     }
 
     /**
+     * The audit's candidate set: every offloaded attachment, plus every
+     * one an earlier audit marked `missing`, which may be recoverable
+     * from the backup now. See plan/12-STAGING-AND-DISASTER-RECOVERY.md A1.
+     *
+     * @return array<int, int>
+     */
+    public function findAuditableAttachmentIdsForSite(int $blogId): array
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_col($wpdb->prepare(
+            'SELECT attachment_id FROM ' . Tables::objects() . " WHERE blog_id = %d AND status IN ('offloaded', 'missing')",
+            $blogId
+        ));
+
+        return array_map('intval', $rows);
+    }
+
+    /**
      * Resolves one `OffloadStatusFilter` option to the matching
      * attachment IDs on this site — the same query shape as
      * `findUnoffloadedAttachmentIdsForSite()` for `not_yet_pushed`
@@ -362,14 +381,21 @@ final class MediaObjectRepository
     }
 
     /**
-     * Phase 6's audit found this attachment's main file in neither the
-     * local uploads directory nor the bucket — a dead end this plugin
-     * cannot repair from either side. See
-     * `01-ARCHITECTURE-AND-DATA.md` §3 and plan/07-OPEN-QUESTIONS.md #47.
+     * The audit found a file of this attachment that it couldn't repair:
+     * gone from the local uploads directory, the bucket and the backup
+     * (`not_found`), or replaced in the bucket by a different file that
+     * is never overwritten without confirmation (`different_file`). The
+     * reason is what the per-site "Missing" section shows. See
+     * plan/07-OPEN-QUESTIONS.md #47 and
+     * plan/12-STAGING-AND-DISASTER-RECOVERY.md A2.
      */
-    public function markMissing(int $id): void
+    public function markMissing(int $id, string $reasonCode, string $reasonMessage): void
     {
-        $this->update($id, ['status' => 'missing'], ['%s']);
+        $this->update($id, [
+            'status' => 'missing',
+            'last_error_code' => $reasonCode,
+            'last_error_message' => $reasonMessage,
+        ], ['%s', '%s', '%s']);
     }
 
     public function recordRemoteDeleteFailure(int $id, string $errorMessage): void

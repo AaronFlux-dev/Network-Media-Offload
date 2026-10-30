@@ -68,6 +68,7 @@ $check = static function (bool $condition, string $label) use (&$failures): void
 };
 
 $settingsSnapshot = $wpdb->get_row('SELECT * FROM ' . Tables::networkSettings() . ' LIMIT 1', ARRAY_A);
+$historyResetSnapshot = get_site_option('network_media_offload_backup_history_reset_at', null);
 $attachmentIds = [];
 $tempFiles = [];
 
@@ -333,6 +334,67 @@ try {
 
     [, $again] = $ajax('network_media_offload_preview_restore', $localized['restoreNonce'], ['bucket' => $sourceBucket, 'run_id' => $run['run_id']]);
     $check(($again['data']['remove'] ?? null) === 0 && ($again['data']['restore'] ?? null) === 0, 'the same restore again has nothing to do');
+
+    WP_CLI::log('5. Recovery from backup through the screens (plan/12-STAGING-AND-DISASTER-RECOVERY.md Part A)');
+    $firstFiles = $wpdb->get_results($wpdb->prepare(
+        'SELECT f.* FROM ' . Tables::objectFiles() . ' f JOIN ' . Tables::objects() . " o ON o.id = f.media_object_id AND o.current_revision = f.revision
+         WHERE o.blog_id = %d AND o.attachment_id = %d AND f.status = 'verified'",
+        $blogId,
+        $first
+    ), ARRAY_A);
+    $liveEtag = static function (string $key) use ($sdk, $sourceBucket): ?string {
+        try {
+            return trim((string) $sdk->headObject(['Bucket' => $sourceBucket, 'Key' => $key])['ETag'], '"');
+        } catch (\Aws\Exception\AwsException) {
+            return null;
+        }
+    };
+
+    // Every file of the first upload deleted in the DigitalOcean dashboard.
+    foreach ($firstFiles as $file) {
+        $sdk->deleteObject(['Bucket' => $sourceBucket, 'Key' => $file['object_key']]);
+    }
+
+    [$page, , $localized] = $loadPage();
+    $check(str_contains($page['body'], 'id="nmo-network-audit-start"') && str_contains($page['body'], '<option value="' . $sourceBucket . '"'), 'network screen offers "Audit all sites using this bucket" for the live bucket');
+    [, $badNonce] = $ajax('network_media_offload_start_network_audit', 'not-a-nonce', ['bucket' => $sourceBucket]);
+    $check(($badNonce['success'] ?? false) === false, 'network audit with a bad nonce is refused');
+
+    $audited = $drive('network_audit', $localized['networkAuditNonce'], ['bucket' => $sourceBucket]);
+    $check($audited !== null && $audited['done'] && $audited['failed'] === 0 && $audited['total'] >= 1, 'network audit ran to completion through admin-ajax.php');
+    $back = 0;
+
+    foreach ($firstFiles as $file) {
+        $back += $liveEtag($file['object_key']) === $file['etag'] ? 1 : 0;
+    }
+
+    $check($firstFiles !== [] && $back === count($firstFiles), 'every deleted file was copied back from the backup, same content');
+    $check($objectStatus($first) === 'offloaded', 'the attachment is still offloaded');
+
+    // A different file put at the original's key: never overwritten
+    // until the site admin confirms "Restore from backup".
+    $original = $firstFiles[0];
+    $intruder = get_temp_dir() . 'nmo-intruder-' . uniqid() . '.txt';
+    file_put_contents($intruder, 'not the original');
+    $tempFiles[] = $intruder;
+    $sdk->putObject(['Bucket' => $sourceBucket, 'Key' => $original['object_key'], 'SourceFile' => $intruder]);
+    $drive('network_audit', $localized['networkAuditNonce'], ['bucket' => $sourceBucket]);
+    $check($liveEtag($original['object_key']) === md5('not the original'), 'different file: the audit left it in place');
+    $check($objectStatus($first) === 'missing', 'different file: the attachment is listed as missing');
+
+    $sitePage = $request('GET', get_admin_url($blogId, 'upload.php?page=network-media-offload-site'));
+    preg_match('/class="button button-small nmo-restore-from-backup-link"\s+href="([^"]+)"/', $sitePage['body'], $restoreLink);
+    $check($sitePage['code'] === 200 && isset($restoreLink[1]) && str_contains($sitePage['body'], 'replaced by a different file'), 'site screen shows the finding with a "Restore from backup" button');
+
+    if (isset($restoreLink[1])) {
+        $followed = $request('GET', html_entity_decode($restoreLink[1]));
+        $check($followed['code'] === 302, '"Restore from backup" link redirects back to the screen');
+        $check($liveEtag($original['object_key']) === $original['etag'], '"Restore from backup" put the original back');
+        $check($objectStatus($first) === 'offloaded', 'the attachment is offloaded again');
+    }
+
+    $forged = $request('GET', admin_url('admin-post.php?action=network_media_offload_restore_from_backup&attachment_id=' . $first . '&_wpnonce=forged'));
+    $check($forged['code'] !== 302 || ! str_contains($forged['location'], 'updated=1'), '"Restore from backup" with a forged nonce is refused');
 } catch (\Throwable $exception) {
     $failures++;
     WP_CLI::warning('Stopped early: ' . $exception->getMessage());
@@ -377,6 +439,13 @@ try {
     }
 
     delete_site_transient('network_media_offload_backup_restore');
+    delete_site_transient('network_media_offload_network_audit');
+
+    if ($historyResetSnapshot === null) {
+        delete_site_option('network_media_offload_backup_history_reset_at');
+    } else {
+        update_site_option('network_media_offload_backup_history_reset_at', $historyResetSnapshot);
+    }
 
     // Both buckets were verified empty at the start, so everything in
     // them now was created by this test.

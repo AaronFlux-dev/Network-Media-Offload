@@ -2,7 +2,7 @@
 
 /**
  * End-to-end check of Phase 7 backup and restore against the real
- * DigitalOcean API — the part unit tests can't prove: that `CopyObject`
+ * DigitalOcean API â€” the part unit tests can't prove: that `CopyObject`
  * works between two buckets and keeps the ETag, and that sweep, restore,
  * and retention behave as designed (plan/07-OPEN-QUESTIONS.md #53).
  *
@@ -10,7 +10,7 @@
  *
  * Isolation, per plan/09-CODING-STANDARDS.md (never mutate real settings
  * to test):
- * - Both buckets must be empty when it starts, or it refuses to run —
+ * - Both buckets must be empty when it starts, or it refuses to run â€”
  *   a restore deletes files, so it must never point at a real bucket.
  * - The plugin's tables are swapped for throwaway `nmoe2e_` copies for
  *   the whole run. The real tables and settings are only read (for the
@@ -24,10 +24,14 @@ use NetworkMediaOffload\Persistence\BackupRunRepository;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\Schema;
+use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Persistence\Tables;
+use NetworkMediaOffload\Services\AttachmentAuditor;
 use NetworkMediaOffload\Services\BackupRestoreService;
 use NetworkMediaOffload\Services\BackupSweepService;
 use NetworkMediaOffload\Services\DeleteRemoteFilesService;
+use NetworkMediaOffload\Services\LocalCopyRemover;
+use NetworkMediaOffload\Services\NetworkAuditService;
 use NetworkMediaOffload\Storage\DeliveryUrl;
 use NetworkMediaOffload\Storage\SpacesClient;
 use NetworkMediaOffload\Storage\SpacesEndpoint;
@@ -88,6 +92,9 @@ $check = static function (bool $condition, string $label) use (&$failures): void
 global $wpdb;
 
 $realPrefix = $wpdb->base_prefix;
+// A network option, not a table, so it isn't covered by the table swap
+// below: put back exactly as found.
+$realHistoryReset = get_site_option('network_media_offload_backup_history_reset_at', null);
 $wpdb->base_prefix = 'nmoe2e_';
 $runTag = 'nmo-e2e/' . gmdate('YmdHis') . '/';
 $tempFiles = [];
@@ -212,9 +219,9 @@ try {
     $preview = $restore->preview($sourceBucket, $run1['run_id']);
     $check(is_array($preview) && $preview['remove'] === 2 && $preview['restore'] === 2, 'preview: remove 2, bring back 2');
 
-    $active = $runs->start('manual', 'blocker', null);
+    $active = $runs->start('manual', 'blocker', null, $backupBucket);
     $check(is_string($restore->start($sourceBucket, $run1['run_id'])), 'restore refuses to start while a backup is running');
-    $check($runs->start('manual', 'second', null) === null, 'a second concurrent backup run cannot start');
+    $check($runs->start('manual', 'second', null, $backupBucket) === null, 'a second concurrent backup run cannot start');
     $runs->complete($active->id);
 
     sleep(2);
@@ -244,7 +251,7 @@ try {
         $check($file->status === 'verified' && $source->head($file->objectKey) !== null, "{$file->relativeLocalPath} live again");
     }
 
-    WP_CLI::log('7. Failed copy stays obsolete and is never deleted; retention prunes only expired dated folders');
+    WP_CLI::log('7. A file gone from the live bucket with no copy anywhere ends missing instead of failing every run; retention prunes only expired dated folders');
     $missingId = $addFile('never-uploaded', 2, false);
     $wpdb->update(Tables::objectFiles(), ['status' => 'obsolete'], ['id' => $missingId]);
 
@@ -258,9 +265,12 @@ try {
     $check(($run3['failed'] ?? null) === 1 && ($run3['done'] ?? false) === true, 'sweep finished with 1 failure instead of looping on it');
     $run3Status = $runs->find($run3['run_id'])?->status;
     $check($run3Status === 'completed_with_errors', "run recorded as completed_with_errors (got: {$run3Status})");
-    $check($row($missingId)['status'] === 'obsolete' && $row($missingId)['archived_at'] === null, 'failed row left obsolete, no archived_at, for the next sweep to retry');
+    $check($row($missingId)['status'] === 'missing' && $row($missingId)['archived_at'] === null, 'row marked missing (no archive record), so the next sweep does not retry it forever');
     $check($backup->head($expiredKey) === null, 'archive folder older than retention was pruned');
     $check($backup->head($keepKey) !== null, 'non-date folder under archive/ left alone');
+    sleep(1);
+    $run3b = $runSweep();
+    $check(($run3b['failed'] ?? null) === 0, 'the next sweep does not fail on it again');
     $wpdb->update(Tables::objectFiles(), ['status' => 'deleted'], ['id' => $missingId]);
 
     WP_CLI::log('7b. Cases found by the independent code review');
@@ -318,7 +328,7 @@ try {
     $check($source->head($staleKey) === null, 'stale archived_at: live file removed only after that');
 
     // A second request must not work a run another request is working.
-    $locked = $runs->start('manual', 'lock test', null);
+    $locked = $runs->start('manual', 'lock test', null, $backupBucket);
     $other = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
     $lockName = 'nmo_' . substr(md5($wpdb->base_prefix . 'backup_sweep'), 0, 24);
     $check((string) $other->get_var($other->prepare('SELECT GET_LOCK(%s, 0)', $lockName)) === '1', 'lock: a second connection can take the sweep lock');
@@ -343,7 +353,7 @@ try {
     delete_site_transient('network_media_offload_backup_restore');
 
     // Turning backup off closes a run that was still open.
-    $open = $runs->start('manual', 'left open', null);
+    $open = $runs->start('manual', 'left open', null, $backupBucket);
     $saveSettings('');
     $sweep->runFromCron();
     $check($runs->find($open->id)->isRunning() === false, 'turning backup off closes a run that was left open');
@@ -366,6 +376,180 @@ try {
     $sweep->runFromCron();
     $check($scheduledRuns() === 1, 'a second cron visit the same day does not start another');
 
+    WP_CLI::log('10. Recovery from backup (plan/12-STAGING-AND-DISASTER-RECOVERY.md Part A)');
+    $settingsRepo->save($real->region, $real->accessKey, $real->secretKey, 'shared', $sourceBucket, null, false, false, $backupBucket, 30, null);
+    $settings = $settingsRepo->get();
+    $auditor = new AttachmentAuditor();
+    $nextAttachment = 999900;
+
+    // One offloaded attachment (a fake attachment id: no local files)
+    // with an original and two derivatives, all pushed and mirrored.
+    $newAttachment = static function (array $names, bool $mirror = true) use ($wpdb, $source, $sourceBucket, $runTag, &$tempFiles, &$nextAttachment, $runSweep): array {
+        $attachmentId = $nextAttachment++;
+        $now = current_time('mysql');
+        $wpdb->insert(Tables::objects(), [
+            'blog_id' => 1, 'attachment_id' => $attachmentId, 'current_revision' => 1, 'status' => 'offloaded',
+            'has_local_copy' => 0, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+        $objectId = (int) $wpdb->insert_id;
+        $ids = [];
+
+        foreach ($names as $index => $name) {
+            $content = "{$name} " . uniqid('', true);
+            $key = $runTag . "a{$attachmentId}/{$name}.txt";
+            $path = wp_tempnam($name);
+            file_put_contents($path, $content);
+            $tempFiles[] = $path;
+            $source->put($key, $path, 'text/plain');
+            $wpdb->insert(Tables::objectFiles(), [
+                'media_object_id' => $objectId, 'revision' => 1, 'relative_local_path' => "nmo-e2e-{$attachmentId}/{$name}.txt",
+                'object_key' => $key, 'bucket_name' => $sourceBucket, 'file_role' => $index === 0 ? 'original' : 'derivative',
+                'mime_type' => 'text/plain', 'expected_size' => strlen($content), 'remote_size' => strlen($content),
+                'etag' => md5($content), 'checksum' => md5($content), 'status' => 'verified',
+                'verified_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+            ]);
+            $ids[] = (int) $wpdb->insert_id;
+        }
+
+        if ($mirror) {
+            sleep(1);
+            $runSweep();
+        }
+
+        return ['attachment' => $attachmentId, 'object' => $objectId, 'files' => $ids];
+    };
+    $objectRow = static fn (int $id) => $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . Tables::objects() . ' WHERE id = %d', $id), ARRAY_A);
+    $liveMatches = static function (int $fileId) use ($row, $source): bool {
+        $head = $source->head($row($fileId)['object_key']);
+
+        return $head !== null && $head['etag'] === $row($fileId)['etag'];
+    };
+
+    // A derivative deleted outside the plugin.
+    $one = $newAttachment(['photo', 'photo-300', 'photo-150']);
+    $sdk->deleteObject(['Bucket' => $sourceBucket, 'Key' => $row($one['files'][2])['object_key']]);
+    $check($auditor->audit(1, $one['attachment']), 'derivative deleted: audit ran');
+    $check($liveMatches($one['files'][2]), 'derivative deleted: copied back from current/ with the same content');
+    $check($publicStatus($row($one['files'][2])['object_key']) === 200, 'derivative deleted: publicly reachable again');
+    $check($objectRow($one['object'])['status'] === 'offloaded', 'derivative deleted: attachment still offloaded');
+    $check($row($one['files'][2])['backed_up_at'] !== null, 'derivative deleted: its mirror is still recorded (it was the source)');
+
+    // Every file deleted, recovered by "Audit all sites using this bucket".
+    $two = $newAttachment(['banner', 'banner-300']);
+    foreach ($two['files'] as $fileId) {
+        $sdk->deleteObject(['Bucket' => $sourceBucket, 'Key' => $row($fileId)['object_key']]);
+    }
+    $networkAudit = new NetworkAuditService();
+    $check(in_array($sourceBucket, $networkAudit->buckets(), true), 'network audit: the test bucket is offered');
+    $auditProgress = $networkAudit->start($sourceBucket);
+    for ($i = 0; is_array($auditProgress) && ! $auditProgress['done'] && $i < 100; $i++) {
+        $auditProgress = $networkAudit->tick();
+    }
+    $check(is_array($auditProgress) && $auditProgress['done'] && $auditProgress['failed'] === 0 && $auditProgress['total'] >= 2, 'network audit: queued and finished an audit job per attachment in the bucket');
+    $check($liveMatches($two['files'][0]) && $liveMatches($two['files'][1]), 'network audit: every deleted file copied back');
+
+    // Archived by a newer state of the database, then that database was
+    // replaced by an older one that still lists the file as live.
+    $three = $newAttachment(['restored-db']);
+    $before = $row($three['files'][0]);
+    $wpdb->update(Tables::objectFiles(), ['status' => 'obsolete'], ['id' => $three['files'][0]]);
+    sleep(1);
+    $runSweep();
+    $archivedRow = $row($three['files'][0]);
+    $check($archivedRow['status'] === 'deleted' && ! $liveMatches($three['files'][0]), 'older database: the newer state archived and deleted the file');
+    $wpdb->update(Tables::objectFiles(), ['status' => 'verified', 'archived_at' => null, 'backed_up_at' => $before['backed_up_at']], ['id' => $three['files'][0]]);
+    $check($auditor->audit(1, $three['attachment']), 'older database: audit ran');
+    $check($liveMatches($three['files'][0]), 'older database: recovered from archive/ although the row no longer records it');
+    $check($row($three['files'][0])['backed_up_at'] === null, 'older database: backed_up_at cleared so the next backup mirrors it again');
+
+    // Nowhere at all: missing, with the reason. Then a copy turns up and
+    // re-running the audit recovers it.
+    $four = $newAttachment(['lost'], false);
+    $sdk->deleteObject(['Bucket' => $sourceBucket, 'Key' => $row($four['files'][0])['object_key']]);
+    $auditor->audit(1, $four['attachment']);
+    $check($objectRow($four['object'])['status'] === 'missing' && $objectRow($four['object'])['last_error_code'] === 'not_found', 'nowhere: attachment missing, reason not_found');
+    $check($row($four['files'][0])['status'] === 'missing', 'nowhere: file row missing');
+    $lostPath = wp_tempnam('lost');
+    file_put_contents($lostPath, 'lost-copy');
+    $tempFiles[] = $lostPath;
+    $wpdb->update(Tables::objectFiles(), ['etag' => md5('lost-copy')], ['id' => $four['files'][0]]);
+    $backup->put(ObjectKeyGenerator::backupCurrent($sourceBucket, $row($four['files'][0])['object_key']), $lostPath, 'text/plain');
+    $auditor->audit(1, $four['attachment']);
+    $check($objectRow($four['object'])['status'] === 'offloaded' && $row($four['files'][0])['status'] === 'verified' && $liveMatches($four['files'][0]), 'nowhere: a later audit re-checks it and recovers it once a copy exists');
+
+    // A different file at the key is never overwritten without consent.
+    $five = $newAttachment(['replaced']);
+    $intruderPath = wp_tempnam('intruder');
+    file_put_contents($intruderPath, 'someone else\'s file');
+    $tempFiles[] = $intruderPath;
+    $source->put($row($five['files'][0])['object_key'], $intruderPath, 'text/plain');
+    $auditor->audit(1, $five['attachment']);
+    $intruderHead = $source->head($row($five['files'][0])['object_key']);
+    $check($intruderHead !== null && $intruderHead['etag'] === md5('someone else\'s file'), 'different file: left exactly as it is');
+    $check($objectRow($five['object'])['status'] === 'missing' && $objectRow($five['object'])['last_error_code'] === 'different_file', 'different file: reported as different_file');
+    $auditor->restoreFromBackup(1, $five['attachment']);
+    $check($liveMatches($five['files'][0]) && $objectRow($five['object'])['status'] === 'offloaded', 'different file: the confirmed "Restore from backup" replaces it');
+
+    // A bucket that doesn't exist is never read as "every file is gone".
+    $six = $newAttachment(['wrong-bucket'], false);
+    $wpdb->update(Tables::objectFiles(), ['bucket_name' => 'nmo-no-such-bucket-' . strtolower(wp_generate_password(10, false))], ['id' => $six['files'][0]]);
+    $check($auditor->audit(1, $six['attachment']) === false, 'missing bucket: audit reports it could not check (and retries)');
+    $check($objectRow($six['object'])['status'] === 'offloaded' && $row($six['files'][0])['status'] === 'verified', 'missing bucket: nothing marked missing');
+    $wpdb->update(Tables::objectFiles(), ['status' => 'deleted'], ['id' => $six['files'][0]]);
+
+    // Mirror never copies a different live file over a good backup copy.
+    $seven = $newAttachment(['mirror-guard']);
+    $mirrorKey = ObjectKeyGenerator::backupCurrent($sourceBucket, $row($seven['files'][0])['object_key']);
+    $source->put($row($seven['files'][0])['object_key'], $intruderPath, 'text/plain');
+    $wpdb->update(Tables::objectFiles(), ['backed_up_at' => null], ['id' => $seven['files'][0]]);
+    sleep(1);
+    $runSweep();
+    $mirrorHead = $backup->head($mirrorKey);
+    $check($mirrorHead !== null && $mirrorHead['etag'] === $row($seven['files'][0])['etag'], 'mirror guard: the good current/ copy was not overwritten');
+    $check($row($seven['files'][0])['backed_up_at'] === null, 'mirror guard: the row is not marked backed up');
+    $wpdb->update(Tables::objectFiles(), ['status' => 'deleted'], ['id' => $seven['files'][0]]);
+
+    // An obsolete file deleted outside the plugin is archived from its mirror.
+    $eight = $newAttachment(['gone-obsolete']);
+    $sdk->deleteObject(['Bucket' => $sourceBucket, 'Key' => $row($eight['files'][0])['object_key']]);
+    $wpdb->update(Tables::objectFiles(), ['status' => 'obsolete'], ['id' => $eight['files'][0]]);
+    sleep(1);
+    $run8 = $runSweep();
+    $eightRow = $row($eight['files'][0]);
+    $eightArchive = $eightRow['archived_at'] !== null ? $backup->head($archiveKeyOf($eightRow)) : null;
+    $check($eightRow['status'] === 'deleted' && $eightArchive !== null && $eightArchive['etag'] === $eightRow['etag'], 'gone obsolete file: archived from its mirror copy, so a restore can still find it');
+    $check(($run8['failed'] ?? null) === 0, 'gone obsolete file: no failure counted');
+
+    // Local copies wait for the backup (decision D1).
+    (new SiteSettingsRepository())->saveSiteAdminSettings(1, 'remove_after_verified', true, true);
+    $nine = $newAttachment(['keep-local'], false);
+    $wpdb->update(Tables::objects(), ['has_local_copy' => 1], ['id' => $nine['object']]);
+    $check(! LocalCopyRemover::isBackedUpEnoughToRemove($settings, $objectFiles, $nine['object'], 1), 'local copy: not removable before the file is mirrored');
+    sleep(1);
+    $runSweep();
+    $check(LocalCopyRemover::isBackedUpEnoughToRemove($settings, $objectFiles, $nine['object'], 1), 'local copy: removable once mirrored');
+    $removalJobs = (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM ' . Tables::jobs() . " WHERE media_object_id = %d AND job_type = 'remove_local_copy'", $nine['object']));
+    $check($removalJobs === 1, 'local copy: the backup queued its removal');
+    $wpdb->query('DELETE FROM ' . Tables::jobs());
+
+    // The backup bucket emptied outside the plugin.
+    $earlierRuns = count($restore->restorableRuns());
+    foreach ($wpdb->get_col('SELECT object_key FROM ' . Tables::objectFiles() . " WHERE status = 'verified' AND backed_up_at IS NOT NULL") as $key) {
+        $sdk->deleteObject(['Bucket' => $backupBucket, 'Key' => ObjectKeyGenerator::backupCurrent($sourceBucket, $key)]);
+    }
+    sleep(1);
+    $resetRun = $runSweep();
+    $check(BackupSweepService::backupHistoryResetAt() !== null, 'emptied backup bucket: detected');
+    $check(($resetRun['mirrored'] ?? 0) > 0 && (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . Tables::objectFiles() . " WHERE status = 'verified' AND backed_up_at IS NULL") === 0, 'emptied backup bucket: every live file mirrored again');
+    $check($earlierRuns > 0 && count($restore->restorableRuns()) <= 1, 'emptied backup bucket: earlier restore points no longer offered');
+
+    // A run made with another backup bucket has its archives there, so
+    // it is never offered while this one is configured.
+    $otherRun = $runs->start('manual', 'other bucket', null, 'some-other-backup-bucket');
+    $runs->complete($otherRun->id);
+    $offered = array_map(static fn ($run) => $run->id, $restore->restorableRuns());
+    $check(! in_array($otherRun->id, $offered, true) && $offered !== [], 'a run made with a different backup bucket is not offered for restore');
+
     WP_CLI::log('9. Backup off: removal is immediate, exactly as before Phase 7');
     $saveSettings('');
     $plainId = $addFile('no-backup', 2);
@@ -377,7 +561,7 @@ try {
     $failures++;
     WP_CLI::warning('Stopped early: ' . $exception->getMessage());
 } finally {
-    WP_CLI::log('Cleaning up…');
+    WP_CLI::log('Cleaning upâ€¦');
 
     foreach ([[$sourceBucket, 'nmo-e2e/'], [$backupBucket, $sourceBucket . '/']] as [$bucket, $prefix]) {
         try {
@@ -388,6 +572,13 @@ try {
     }
 
     delete_site_transient('network_media_offload_backup_restore');
+    delete_site_transient('network_media_offload_network_audit');
+
+    if ($realHistoryReset === null) {
+        delete_site_option('network_media_offload_backup_history_reset_at');
+    } else {
+        update_site_option('network_media_offload_backup_history_reset_at', $realHistoryReset);
+    }
 
     foreach ($wpdb->get_col("SELECT id FROM {$wpdb->base_prefix}network_media_backup_runs") ?: [] as $runId) {
         delete_site_transient('network_media_offload_backup_cursor_' . $runId);

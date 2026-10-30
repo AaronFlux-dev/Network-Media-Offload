@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace NetworkMediaOffload\Services;
 
+use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Support\AttachmentFiles;
 
 if (! defined('ABSPATH')) {
@@ -35,7 +37,9 @@ final class LocalCleanupService
 
     public function __construct(
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
-        private readonly BatchJobRunner $runner = new BatchJobRunner()
+        private readonly BatchJobRunner $runner = new BatchJobRunner(),
+        private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository()
     ) {
     }
 
@@ -51,7 +55,32 @@ final class LocalCleanupService
      */
     public function candidates(int $blogId): array
     {
-        return $this->candidatesFromIds($blogId, $this->objects->findAttachmentIdsForStatusFilter($blogId, 'offloaded_local_intact'));
+        return $this->candidatesFromIds($blogId, $this->eligibleAttachmentIds($blogId));
+    }
+
+    /**
+     * Offloaded attachments that still have a local copy, minus any not
+     * yet in the backup while backup is configured: their local copy is
+     * the second copy and stays until the next backup
+     * (`LocalCopyRemover::isBackedUpEnoughToRemove()`).
+     *
+     * @return array<int, int>
+     */
+    public function eligibleAttachmentIds(int $blogId): array
+    {
+        $attachmentIds = $this->objects->findAttachmentIdsForStatusFilter($blogId, 'offloaded_local_intact');
+        $networkSettings = $this->networkSettings->get();
+
+        if (! $networkSettings->hasBackup()) {
+            return $attachmentIds;
+        }
+
+        return array_values(array_filter($attachmentIds, function (int $attachmentId) use ($blogId, $networkSettings) {
+            $mediaObject = $this->objects->findByAttachment($blogId, $attachmentId);
+
+            return $mediaObject !== null
+                && LocalCopyRemover::isBackedUpEnoughToRemove($networkSettings, $this->objectFiles, $mediaObject->id, $mediaObject->currentRevision);
+        }));
     }
 
     /**
@@ -68,8 +97,7 @@ final class LocalCleanupService
      */
     public function candidatesFromSelection(int $blogId, array $attachmentIds): array
     {
-        $eligibleIds = $this->objects->findAttachmentIdsForStatusFilter($blogId, 'offloaded_local_intact');
-        $eligible = array_values(array_intersect($attachmentIds, $eligibleIds));
+        $eligible = array_values(array_intersect($attachmentIds, $this->eligibleAttachmentIds($blogId)));
 
         return [
             'candidates' => $this->candidatesFromIds($blogId, $eligible),

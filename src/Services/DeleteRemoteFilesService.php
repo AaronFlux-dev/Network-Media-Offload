@@ -27,10 +27,15 @@ if (! defined('ABSPATH')) {
  */
 final class DeleteRemoteFilesService
 {
+    /**
+     * @param (\Closure(NetworkSettings, string): SpacesClient)|null $clientFactory
+     *     only passed by unit tests; defaults to `SpacesClient::forBucket()`
+     */
     public function __construct(
         private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
-        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository()
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository(),
+        private readonly ?\Closure $clientFactory = null
     ) {
     }
 
@@ -124,11 +129,21 @@ final class DeleteRemoteFilesService
                 continue;
             }
 
-            $client = SpacesClient::forBucket($networkSettings, $bucketName);
+            $client = ($this->clientFactory ?? SpacesClient::forBucket(...))($networkSettings, $bucketName);
 
             foreach ($filesInBucket as $file) {
                 try {
-                    $client->delete($file->objectKey);
+                    // Only this row's own file is deleted (Safety Rule
+                    // 12). Gone already, or replaced by a different file
+                    // (another row sharing the key, or something this
+                    // database doesn't know about): either way there is
+                    // nothing of this row's left to remove.
+                    $existing = $client->head($file->objectKey);
+
+                    if ($existing !== null && BackupFileCopier::copyMatches($existing['etag'], $file)) {
+                        $client->delete($file->objectKey);
+                    }
+
                     $this->objectFiles->markDeleted($file->id);
                 } catch (\Throwable) {
                     $failures++;

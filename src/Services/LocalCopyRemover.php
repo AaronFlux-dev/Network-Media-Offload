@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace NetworkMediaOffload\Services;
 
+use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
+use NetworkMediaOffload\Persistence\NetworkSettings;
+use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Support\AttachmentFiles;
 use NetworkMediaOffload\Support\LocalFileRemover;
 
@@ -23,8 +26,20 @@ if (! defined('ABSPATH')) {
 final class LocalCopyRemover
 {
     public function __construct(
-        private readonly MediaObjectRepository $objects = new MediaObjectRepository()
+        private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
+        private readonly NetworkSettingsRepository $networkSettings = new NetworkSettingsRepository(),
+        private readonly MediaObjectFileRepository $objectFiles = new MediaObjectFileRepository()
     ) {
+    }
+
+    /**
+     * The one rule every local-removal path shares: with no backup
+     * configured, a verified bucket copy is enough; with one, the file
+     * must also be mirrored into the backup first.
+     */
+    public static function isBackedUpEnoughToRemove(NetworkSettings $networkSettings, MediaObjectFileRepository $objectFiles, int $mediaObjectId, int $revision): bool
+    {
+        return ! $networkSettings->hasBackup() || $objectFiles->allBackedUp($mediaObjectId, $revision);
     }
 
     /**
@@ -51,6 +66,13 @@ final class LocalCopyRemover
         // edit re-queued it, a concurrent cleanup already handled it)
         // — only ever act on what's still actually offloaded right now.
         if ($mediaObject === null || ! $mediaObject->isOffloaded()) {
+            return true;
+        }
+
+        // Not yet in the backup: the local copy is the second copy, so it
+        // stays. The backup sweep queues this removal again once every
+        // file is mirrored. See plan/12-STAGING-AND-DISASTER-RECOVERY.md A6.
+        if (! self::isBackedUpEnoughToRemove($this->networkSettings->get(), $this->objectFiles, $mediaObject->id, $mediaObject->currentRevision)) {
             return true;
         }
 

@@ -8,6 +8,22 @@ logged and when.
 ## [Unreleased]
 
 ### Added
+- Phase 7: "Audit this site" copies a file missing from the bucket back
+  from the backup bucket, from its current copy or any archived copy
+  still kept, instead of marking the attachment Missing. It now checks
+  every size of every attachment by content, and re-checks attachments
+  an earlier audit marked Missing.
+- Phase 7: "Audit all sites using this bucket" on the network settings
+  screen runs the audit for every site with files in one bucket, to
+  recover from a bulk delete outside WordPress or a lost bucket.
+- Phase 7: when the bucket holds a different file where an attachment's
+  file should be, the audit leaves it alone and lists the attachment as
+  Missing with a "Restore from backup" button that replaces it only
+  after confirmation.
+- Phase 7: a notice when the backup bucket's history was reset because
+  it was found emptied or replaced.
+- Schema (database version 1.9.2, applied automatically): each backup
+  run records the backup bucket it used.
 - Phase 7: a network-wide Backup section. Name a separate backup
   bucket, how many days to keep archived files (default 30), and an
   optional daily backup hour. Each backup copies new files into the
@@ -50,6 +66,12 @@ logged and when.
   bucket, with its own "Retry delete" action.
 
 ### Changed
+- Phase 7: with a backup bucket set, "remove local copy after verified"
+  keeps a new file's local copy until the backup has copied it, so no
+  file is ever in only one place. The backup then removes it, and "Free
+  local disk space" skips files not yet backed up.
+- Phase 7: restore only offers backups made with the current backup
+  bucket, and none from before that bucket was found emptied.
 - Phase 7: saving a live bucket as the backup bucket is refused (backup
   stays off, with the reason shown), and changing the backup bucket
   makes the next backup copy every file into the new one.
@@ -70,6 +92,17 @@ logged and when.
   views) now has a "Missing" option.
 
 ### Fixed
+- Phase 7: a backup no longer copies a live file that doesn't match its
+  record into the backup, where it would have replaced a good copy.
+- Phase 7: a restore no longer overwrites a different file already at a
+  file's location.
+- Phase 7: with backup off, deleting a file from the bucket first
+  checks the object there is that file, and leaves anything else alone.
+- Phase 7: a replaced or deleted file already gone from the bucket no
+  longer fails on every backup forever. It is recorded from its backup
+  copy if one exists, or marked missing.
+- Phase 6: a misnamed or deleted bucket no longer makes the audit mark
+  every file Missing. The audit now changes nothing and retries.
 - Phase 7, from an independent review before release: a backup could
   remove a file from the live bucket while trusting an archive copy
   that no longer existed; two versions of one file archived on the same

@@ -178,7 +178,11 @@ final class PushAttachmentService
             $entries
         ));
 
-        if ($siteSettings->retentionPolicy === 'remove_after_verified') {
+        // With backup configured, the local copy stays until the backup
+        // sweep has mirrored every file, so a new file is never in only
+        // one place; the sweep then queues the removal. See
+        // plan/12-STAGING-AND-DISASTER-RECOVERY.md A6.
+        if ($siteSettings->retentionPolicy === 'remove_after_verified' && ! $networkSettings->hasBackup()) {
             $this->removeLocalFiles($mediaObject->id, $entries);
         }
 

@@ -364,6 +364,45 @@
         });
     }
 
+    /**
+     * "Audit all sites using this bucket": the bucket is picked on the
+     * page, then the same no-review-table popup as "Process queue now".
+     */
+    function initNetworkAudit() {
+        var button = document.getElementById('nmo-network-audit-start');
+
+        if (!button || !window.NMOBulkPopup) {
+            return;
+        }
+
+        button.addEventListener('click', function () {
+            window.NMOBulkPopup.open({
+                title: settings.i18n.networkAuditTitle,
+                ajaxUrl: settings.ajaxUrl,
+                nonce: settings.networkAuditNonce,
+                startAction: 'network_media_offload_start_network_audit',
+                tickAction: 'network_media_offload_tick_network_audit',
+                stopAction: 'network_media_offload_stop_network_audit',
+                extraFields: { bucket: document.getElementById('nmo-network-audit-bucket').value },
+                i18n: popupI18n('networkAuditStopped'),
+                renderProgress: function (progress) {
+                    if (!progress) {
+                        return '';
+                    }
+
+                    if (progress.done) {
+                        return settings.i18n.networkAuditDone;
+                    }
+
+                    return settings.i18n.networkAuditProgress
+                        .replace('%1$d', progress.audited + progress.failed)
+                        .replace('%2$d', progress.total)
+                        .replace('%3$d', progress.failed);
+                },
+            });
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         initModeToggle();
         initReplaceSecret();
@@ -374,5 +413,6 @@
         initQueueDrain();
         initBackupNow();
         initRestore();
+        initNetworkAudit();
     });
 })();

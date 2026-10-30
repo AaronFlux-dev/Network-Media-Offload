@@ -1,8 +1,9 @@
 # Staging Copies and Disaster Recovery
 
-Status: **planned, not built.** Part A completes Phase 7 and ships in
-its own commit first. Part B is Phase 8 and is built after Part A is
-committed. See `06-ROADMAP.md` and `07-OPEN-QUESTIONS.md` #55.
+Status: **Part A is built** (Phase 7 completion, its own commit; see
+"A8. As built" for where the build differed from this plan). **Part B
+is planned, not built** (Phase 8). See `06-ROADMAP.md` and
+`07-OPEN-QUESTIONS.md` #55.
 
 ## 1. The problem
 
@@ -228,6 +229,50 @@ Unit tests use the SDK `MockHandler` already used by
 - Backup bucket emptied: detected, markers cleared, old restore points
   hidden.
 - Local removal waits for the mirror, then happens.
+
+### A8. As built (2026-10-30)
+
+Built as planned, with D1 taken as recommended. Where the build
+differed or added detail:
+
+- **Restore points record their backup bucket** (new column
+  `network_media_backup_runs.backup_bucket_name`, database version
+  1.9.2). The plan hid every older restore point whenever the backup
+  bucket changed. That also hid good ones after switching away and
+  back. Each run now records the bucket its archive copies went to,
+  and restore only offers runs made with the current one. The history
+  reset (A5) is now only recorded when the backup bucket is found
+  emptied. Runs from before 1.9.2 are attributed to the bucket
+  configured at upgrade time.
+- **Recovery is preferred over re-pushing.** With a backup copy
+  available, a file missing from the bucket is copied back even if a
+  local copy exists. That avoids re-uploading and keeps the row's
+  verified history.
+- **A derivative still on disk without its original** can't be pushed
+  (a push needs the original), so with no backup copy it counts as
+  lost.
+- **Outcome rules** are one pure function, `AttachmentAuditor::outcome()`,
+  unit tested. A different file anywhere wins. A gap with the original
+  on disk means re-push. A gap without it means missing.
+- **"Different file"** is stored as status `missing` with
+  `last_error_code = 'different_file'` and a message. That reuses the
+  existing Missing section, filter and counts instead of adding a new
+  status everywhere. Its file rows stay `verified`. "Restore from
+  backup" (`AttachmentAuditor::restoreFromBackup()`) runs the audit
+  again with overwriting allowed.
+- **A missing backup bucket** makes recovery report an error (the job
+  retries) rather than "no copy" (which would mark files missing).
+- **Audit all sites using this bucket** is `NetworkAuditService`. It
+  queues the existing `audit_attachment` job for every attachment with
+  a current file in the bucket, and keeps its progress in a site
+  transient. Stop only stops watching.
+- **Tests:** 140 unit tests. Three guards were deliberately broken
+  (recover's overwrite check, the mirror's source check, the backup-off
+  delete check) and each was caught. The real-bucket runs were
+  `backup-restore-e2e.php` section 10 (30 recovery checks) and
+  `backup-admin-entry-points.php` section 5 (the network audit and
+  "Restore from backup" over real HTTP, including a forged nonce). Both
+  passed against `spacestest` and `nmo-test-backup-20261028`.
 
 ## 4. Part B: only the owning install changes a bucket (Phase 8)
 
@@ -559,8 +604,8 @@ only.
 
 ## 7. Decisions needed before building
 
-- **D1. Two copies before local removal (A6).** Recommended. Local
-  copies wait up to one backup cycle before removal.
+- **D1. Two copies before local removal (A6).** Decided and built as
+  recommended (2026-10-30).
 - **D2. Unclaimed means no writes until claimed (B6).** Recommended. One
   click on live right after deploying. The alternative, allowing pushes
   while unclaimed, keeps uploads flowing during deploy but lets a staging

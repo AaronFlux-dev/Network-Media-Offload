@@ -95,7 +95,7 @@ final class OffloadStatusPresenterTest extends TestCase
         $mediaObject = $this->mediaObject('missing');
 
         $this->assertSame(
-            'Missing (not found locally or in the bucket)',
+            'Missing (a file could not be found or recovered; see the audit results)',
             OffloadStatusPresenter::label($mediaObject)
         );
         $this->assertSame('missing', OffloadStatusPresenter::statusSlug($mediaObject));

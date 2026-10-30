@@ -13,6 +13,7 @@
  * @var string $secretKeyMasked
  * @var array<int, \NetworkMediaOffload\Persistence\BackupRun> $restorableRuns
  * @var array<int, string> $restorableBuckets
+ * @var array<int, string> $auditableBuckets
  * @var bool $justUpdated
  * @var string|null $backupCheckError
  */
@@ -268,6 +269,24 @@ if (! defined('ABSPATH')) {
     <button type="button" class="button button-secondary" id="nmo-process-queue-now">
         <?php esc_html_e('Process queue now', 'network-media-offload'); ?>
     </button>
+
+    <?php if ($auditableBuckets !== []) : ?>
+        <h2><?php esc_html_e('Audit all sites using a bucket', 'network-media-offload'); ?></h2>
+        <p class="description">
+            <?php esc_html_e('Runs "Audit this site" for every site with files in one bucket. Use it after files were deleted from the bucket outside WordPress (in the DigitalOcean dashboard, by a script, or with a leaked key), or after re-creating a lost bucket with the same name. Every file missing from the bucket is copied back from the backup bucket when it holds one; nothing in the bucket is ever overwritten. It keeps running in the background if you close this window.', 'network-media-offload'); ?>
+        </p>
+        <p>
+            <label for="nmo-network-audit-bucket"><?php esc_html_e('Bucket:', 'network-media-offload'); ?></label>
+            <select id="nmo-network-audit-bucket">
+                <?php foreach ($auditableBuckets as $bucketName) : ?>
+                    <option value="<?php echo esc_attr($bucketName); ?>"><?php echo esc_html($bucketName); ?></option>
+                <?php endforeach; ?>
+            </select>
+            <button type="button" class="button button-secondary" id="nmo-network-audit-start">
+                <?php esc_html_e('Audit all sites using this bucket', 'network-media-offload'); ?>
+            </button>
+        </p>
+    <?php endif; ?>
 
     <?php if ($settings->hasBackup()) : ?>
         <?php if ($settings->backupScheduledHour === null) : ?>

@@ -100,6 +100,38 @@ final class SpacesClient
     }
 
     /**
+     * Whether this bucket exists and is reachable. A HEAD on an object
+     * has no response body, so its 404 can't say whether the object or
+     * the whole bucket is missing — anything that treats a 404 as "this
+     * file is gone" asks this first (Safety Rule 12). Any failure other
+     * than a 404 throws, the same as `head()`.
+     */
+    public function bucketExists(): bool
+    {
+        try {
+            $this->client->headBucket(['Bucket' => $this->bucket]);
+        } catch (AwsException $exception) {
+            if ($exception->getStatusCode() === 404) {
+                return false;
+            }
+
+            throw $exception;
+        }
+
+        return true;
+    }
+
+    /**
+     * A `CopyObject` refused because the source object doesn't exist
+     * (not the bucket, which reports `NoSuchBucket`). Copies return an
+     * error body, so unlike a HEAD this can tell the two apart.
+     */
+    public static function isMissingObject(\Throwable $exception): bool
+    {
+        return $exception instanceof AwsException && $exception->getAwsErrorCode() === 'NoSuchKey';
+    }
+
+    /**
      * @param array<string, string> $metadata stored as `x-amz-meta-*`
      *     headers on the object itself — e.g. the attachment/blog ID
      *     this file belongs to, so the object is self-identifying from

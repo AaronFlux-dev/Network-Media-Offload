@@ -44,3 +44,4 @@ foreach ([
 
 delete_network_option(null, Schema::DB_VERSION_OPTION);
 delete_network_option(null, Secrets::KEY_OPTION);
+delete_network_option(null, 'network_media_offload_backup_history_reset_at');

@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace NetworkMediaOffload\Tests\Unit;
 
+use Aws\CommandInterface;
+use Aws\MockHandler;
+use Aws\Result;
 use NetworkMediaOffload\Persistence\MediaObjectFile;
 use NetworkMediaOffload\Persistence\NetworkSettings;
 use NetworkMediaOffload\Services\DeleteRemoteFilesService;
+use NetworkMediaOffload\Storage\SpacesClient;
 use NetworkMediaOffload\Tests\Fakes\FakeWpdb;
 use PHPUnit\Framework\TestCase;
 
@@ -45,6 +49,54 @@ final class RemoveFromLiveBucketTest extends TestCase
 
         $this->assertSame(1, $failures);
         $this->assertSame([], $wpdb->updates);
+    }
+
+    public function test_without_backup_only_this_rows_own_file_is_deleted(): void
+    {
+        $wpdb = new FakeWpdb();
+        $GLOBALS['wpdb'] = $wpdb;
+        $calls = [];
+        $handler = new MockHandler();
+
+        // File 1: the object is this row's file, so it's deleted.
+        $handler->append(function (CommandInterface $command) use (&$calls) {
+            $calls[] = $command->getName() . ' ' . $command['Key'];
+
+            return new Result(['ETag' => '"abc"', 'ContentLength' => 1]);
+        });
+        $handler->append(function (CommandInterface $command) use (&$calls) {
+            $calls[] = $command->getName() . ' ' . $command['Key'];
+
+            return new Result([]);
+        });
+        // File 2: a different file is at the key now, so it's left alone.
+        $handler->append(function (CommandInterface $command) use (&$calls) {
+            $calls[] = $command->getName() . ' ' . $command['Key'];
+
+            return new Result(['ETag' => '"someone-else"', 'ContentLength' => 1]);
+        });
+
+        $service = new DeleteRemoteFilesService(
+            clientFactory: static fn (NetworkSettings $settings, string $bucket) => new SpacesClient(
+                'https://nyc3.digitaloceanspaces.com',
+                'nyc3',
+                'key',
+                'secret',
+                $bucket,
+                ['handler' => $handler]
+            )
+        );
+
+        $failures = $service->removeFromLiveBucket(new NetworkSettings(region: 'nyc3'), [$this->file(1), $this->file(2)]);
+
+        $this->assertSame(0, $failures);
+        $this->assertSame([
+            'HeadObject sites/7/uploads/2026/09/photo-1.jpg',
+            'DeleteObject sites/7/uploads/2026/09/photo-1.jpg',
+            'HeadObject sites/7/uploads/2026/09/photo-2.jpg',
+        ], $calls);
+        // Both rows are retired: neither file of theirs is left to remove.
+        $this->assertSame(['deleted', 'deleted'], array_map(static fn (array $update) => $update['data']['status'], $wpdb->updates));
     }
 
     private function file(int $id, string $bucketName = 'live-bucket'): MediaObjectFile

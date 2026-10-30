@@ -81,7 +81,7 @@ it is.
     bucket first confirms the object there is the one the record
     describes (same ETag). If it isn't, leave it alone and report it.
     Before treating a 404 as "missing", confirm the bucket itself is
-    reachable. Planned with Phase 7 completion; see
+    reachable. In effect since Phase 7 completion; see
     `12-STAGING-AND-DISASTER-RECOVERY.md` A5.
 
 13. **Only the owning install changes a bucket.** A copy of the

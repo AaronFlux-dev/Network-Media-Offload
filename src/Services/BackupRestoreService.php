@@ -51,8 +51,11 @@ final class BackupRestoreService
     }
 
     /**
-     * Runs a restore can go back to: finished, and recent enough that
-     * every archive copy it needs is still inside the retention window.
+     * Runs a restore can go back to: finished, made with the current
+     * backup bucket (where their archive copies are), recent enough that
+     * every archive copy they need is still inside the retention window,
+     * and after that bucket was last found emptied, since the archives
+     * older runs need are gone.
      *
      * @return array<int, BackupRun>
      */
@@ -65,8 +68,21 @@ final class BackupRestoreService
         }
 
         return $this->runs->findRestorable(
-            BackupSweepService::retentionStart(current_time('Y-m-d'), $settings->backupRetentionDays)
+            self::restorableFrom(
+                BackupSweepService::retentionStart(current_time('Y-m-d'), $settings->backupRetentionDays),
+                BackupSweepService::backupHistoryResetAt()
+            ),
+            $settings->backupBucketName
         );
+    }
+
+    /**
+     * The later of the retention start (`Y-m-d`) and the last history
+     * reset (`Y-m-d H:i:s`). Both sort correctly as strings.
+     */
+    public static function restorableFrom(string $retentionStart, ?string $historyResetAt): string
+    {
+        return $historyResetAt !== null && strcmp($historyResetAt, $retentionStart) > 0 ? $historyResetAt : $retentionStart;
     }
 
     /**
