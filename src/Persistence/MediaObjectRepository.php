@@ -99,7 +99,10 @@ final class MediaObjectRepository
      * Every un-offloaded attachment on a site — never-touched ones
      * (no row here yet) and ones stuck at `queued`/`pushing`/`failed`
      * alike. This is the target set for the "push existing media"
-     * button, per plan/04-UPLOAD-AND-QUEUE-FLOW.md §3.
+     * button, per plan/04-UPLOAD-AND-QUEUE-FLOW.md §3. Excludes
+     * `missing`, matching `MediaObject::canBePushed()`: those wait in
+     * the site screen's Missing section, where a push could only fail
+     * (no local file) or collide (a different file at the key).
      *
      * @return array<int, int>
      */
@@ -114,7 +117,7 @@ final class MediaObjectRepository
                 'SELECT p.ID FROM ' . $wpdb->posts . ' p
                  LEFT JOIN ' . Tables::objects() . " o ON o.attachment_id = p.ID AND o.blog_id = %d
                  WHERE p.post_type = 'attachment' AND p.post_status != 'trash'
-                 AND (o.id IS NULL OR o.status != 'offloaded')",
+                 AND (o.id IS NULL OR o.status NOT IN ('offloaded', 'missing'))",
                 $blogId
             ));
 

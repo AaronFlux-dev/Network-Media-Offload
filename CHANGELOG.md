@@ -101,6 +101,11 @@ logged and when.
 - Phase 7: a replaced or deleted file already gone from the bucket no
   longer fails on every backup forever. It is recorded from its backup
   copy if one exists, or marked missing.
+- Phase 7: "Push existing media" no longer counts or pushes Missing
+  attachments. A push could only fail for them (no local file) or
+  collide (a different file at the key), which would have replaced the
+  Missing finding and its "Restore from backup" button with Failed.
+  Found by the browser test.
 - Phase 6: a misnamed or deleted bucket no longer makes the audit mark
   every file Missing. The audit now changes nothing and retries.
 - Phase 7, from an independent review before release: a backup could
