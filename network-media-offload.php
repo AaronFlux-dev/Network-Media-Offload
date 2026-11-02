@@ -3,7 +3,7 @@
  * Plugin Name:       Network Media Offload
  * Plugin URI:        https://github.com/network-media-offload/network-media-offload
  * Description:       Pushes WordPress Media Library files to DigitalOcean Spaces, safely, across a WordPress Multisite network.
- * Version:           0.1.4
+ * Version:           0.2.0
  * Requires at least: 6.4
  * Requires PHP:      8.1
  * Network:           true
@@ -21,7 +21,7 @@ if (! defined('ABSPATH')) {
     exit;
 }
 
-define('NETWORK_MEDIA_OFFLOAD_VERSION', '0.1.4');
+define('NETWORK_MEDIA_OFFLOAD_VERSION', '0.2.0');
 define('NETWORK_MEDIA_OFFLOAD_FILE', __FILE__);
 define('NETWORK_MEDIA_OFFLOAD_PATH', __DIR__ . '/');
 define('NETWORK_MEDIA_OFFLOAD_URL', plugin_dir_url(__FILE__));

@@ -7,6 +7,8 @@ logged and when.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-02
+
 ### Added
 - Phase 8: only the live install changes the buckets (Safety Rule 13).
   Each install has an ID from its own server's database connection,
