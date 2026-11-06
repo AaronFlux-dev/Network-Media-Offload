@@ -176,6 +176,7 @@ final class SiteSettingsController
                 'nothingToDo' => __('Nothing to do right now.', 'network-media-offload'),
                 'stopped' => __('Stopped. Remaining files were not touched.', 'network-media-offload'),
                 'error' => __('Something went wrong. Try reloading this page.', 'network-media-offload'),
+                'retrying' => __('The connection dropped. Trying again…', 'network-media-offload'),
                 'auditTitle' => __('Audit this site', 'network-media-offload'),
                 'auditReviewIntro' => __(
                     'Checks every file of every offloaded attachment (and any found missing before) against both this server and the bucket. A file missing from the bucket is copied back from the backup bucket when it has one. Nothing is ever overwritten, and anything that needs a real action (pushing again, restoring a replaced file, or removing an attachment with nothing left anywhere) shows up afterward with its own button. Uncheck anything you want to skip.',

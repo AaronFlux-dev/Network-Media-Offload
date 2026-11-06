@@ -126,6 +126,7 @@ final class NetworkSettingsController
                 'queueDrainProgress' => __('Processed %1$d job(s) so far. %2$d still waiting.', 'network-media-offload'),
                 'queueDrainStopped' => __('Stopped watching. Any jobs already processed stay processed — nothing is undone.', 'network-media-offload'),
                 'error' => __('Something went wrong. Try reloading this page.', 'network-media-offload'),
+                'retrying' => __('The connection dropped. Trying again…', 'network-media-offload'),
                 'backupTitle' => __('Back up now', 'network-media-offload'),
                 'backupProgress' => __('Copied %1$d new file(s) and archived %2$d removed file(s) so far. %3$d could not be copied and will be retried on the next backup.', 'network-media-offload'),
                 'backupStopped' => __('Stopped watching. The backup keeps running in the background until it finishes.', 'network-media-offload'),

@@ -9,6 +9,7 @@ use NetworkMediaOffload\Persistence\BackupRunRepository;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Support\NamedLock;
+use NetworkMediaOffload\Support\RunState;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -36,7 +37,7 @@ if (! defined('ABSPATH')) {
 final class BackupRestoreService
 {
     private const BATCH_SIZE = 25;
-    private const TRANSIENT_KEY = 'network_media_offload_backup_restore';
+    private const STATE_KEY = 'network_media_offload_backup_restore';
     private const LOCK_NAME = 'backup_restore';
     // Renewed on every batch, so a restore whose tab was closed expires
     // on its own instead of holding the scheduled backup off for a day.
@@ -148,7 +149,7 @@ final class BackupRestoreService
             return $preview;
         }
 
-        set_site_transient(self::TRANSIENT_KEY, [
+        RunState::set(self::STATE_KEY, [
             'bucket' => $bucketName,
             'restore_point' => $preview['restore_point'],
             'total' => $preview['remove'] + $preview['restore'],
@@ -173,12 +174,12 @@ final class BackupRestoreService
      */
     public function tick(): ?array
     {
-        if (! is_array(get_site_transient(self::TRANSIENT_KEY))) {
+        if (! is_array(RunState::get(self::STATE_KEY))) {
             return null;
         }
 
         if (! NamedLock::acquire(self::LOCK_NAME)) {
-            $state = get_site_transient(self::TRANSIENT_KEY);
+            $state = RunState::get(self::STATE_KEY);
 
             return is_array($state) ? self::progress($state, false, true) : null;
         }
@@ -195,7 +196,7 @@ final class BackupRestoreService
      */
     private function tickLocked(): ?array
     {
-        $state = get_site_transient(self::TRANSIENT_KEY);
+        $state = RunState::get(self::STATE_KEY);
 
         if (! is_array($state)) {
             return null;
@@ -224,9 +225,9 @@ final class BackupRestoreService
         $done = $files === [];
 
         if ($done) {
-            delete_site_transient(self::TRANSIENT_KEY);
+            RunState::delete(self::STATE_KEY);
         } else {
-            set_site_transient(self::TRANSIENT_KEY, $state, self::STATE_TTL);
+            RunState::set(self::STATE_KEY, $state, self::STATE_TTL);
         }
 
         return self::progress($state, $done);
@@ -237,8 +238,8 @@ final class BackupRestoreService
      */
     public function stop(): array
     {
-        $state = get_site_transient(self::TRANSIENT_KEY);
-        delete_site_transient(self::TRANSIENT_KEY);
+        $state = RunState::get(self::STATE_KEY);
+        RunState::delete(self::STATE_KEY);
 
         return self::progress(is_array($state) ? $state : ['total' => 0, 'removed' => 0, 'restored' => 0, 'failed' => 0], true);
     }
@@ -249,7 +250,7 @@ final class BackupRestoreService
      */
     public static function isInProgress(): bool
     {
-        return is_array(get_site_transient(self::TRANSIENT_KEY));
+        return is_array(RunState::get(self::STATE_KEY));
     }
 
     private function restorableRun(int $runId): ?BackupRun

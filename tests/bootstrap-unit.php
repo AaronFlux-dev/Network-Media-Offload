@@ -61,6 +61,17 @@ if (! function_exists('add_network_option')) {
     }
 }
 
+if (! function_exists('delete_network_option')) {
+    function delete_network_option($network_id, $option)
+    {
+        global $__nmo_test_network_options;
+
+        unset($__nmo_test_network_options[$option]);
+
+        return true;
+    }
+}
+
 if (! function_exists('apply_filters')) {
     // Returns the value unchanged unless a test set a callback for the
     // hook in $__nmo_test_filters.

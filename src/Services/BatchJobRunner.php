@@ -7,6 +7,7 @@ namespace NetworkMediaOffload\Services;
 use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Queue\JobDispatcher;
+use NetworkMediaOffload\Support\RunState;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -17,8 +18,8 @@ if (! defined('ABSPATH')) {
  * existing media," "retry all failed," and the Media Library bulk
  * push all enqueue a caller-supplied list of attachment IDs and track
  * the same total/offloaded/failed/remaining/done shape against a
- * transient keyed by the caller, differing only in which attachment
- * IDs they hand it and which transient key they use for it. Pulled out
+ * `RunState` keyed by the caller, differing only in which attachment
+ * IDs they hand it and which key they use for it. Pulled out
  * of what was `ExistingMediaPushService` alone so those three features
  * share one polling/locking implementation instead of three near-copies
  * of it — see plan/09-CODING-STANDARDS.md's "no duplicated logic
@@ -28,7 +29,7 @@ if (! defined('ABSPATH')) {
  */
 final class BatchJobRunner
 {
-    private const TRANSIENT_TTL = DAY_IN_SECONDS;
+    private const STATE_TTL = DAY_IN_SECONDS;
 
     public function __construct(
         private readonly MediaObjectRepository $objects = new MediaObjectRepository(),
@@ -38,7 +39,7 @@ final class BatchJobRunner
     }
 
     /**
-     * Idempotent: if a batch is already running under this transient
+     * Idempotent: if a batch is already running under this state
      * key, returns its current progress instead of starting a second,
      * overlapping one.
      *
@@ -53,9 +54,9 @@ final class BatchJobRunner
      * @param array<int, int> $attachmentIds
      * @return array{total: int, offloaded: int, failed: int, remaining: int, done: bool}
      */
-    public function start(string $transientKey, int $blogId, array $attachmentIds, string $jobType = 'push_attachment'): array
+    public function start(string $stateKey, int $blogId, array $attachmentIds, string $jobType = 'push_attachment'): array
     {
-        $existing = $this->progress($transientKey, $blogId);
+        $existing = $this->progress($stateKey, $blogId);
 
         if ($existing !== null && ! $existing['done']) {
             return $existing;
@@ -73,12 +74,12 @@ final class BatchJobRunner
             }
         }
 
-        set_transient($transientKey, [
+        RunState::set($stateKey, [
             'attachment_ids' => $attachmentIds,
             'job_ids' => $jobIds,
             'job_type' => $jobType,
             'total' => count($attachmentIds),
-        ], self::TRANSIENT_TTL);
+        ], self::STATE_TTL);
 
         return $this->computeProgress($blogId, $attachmentIds, $jobType, $jobIds);
     }
@@ -94,9 +95,9 @@ final class BatchJobRunner
      *
      * @return array{total: int, offloaded: int, failed: int, remaining: int, done: bool}|null
      */
-    public function tick(string $transientKey, int $blogId): ?array
+    public function tick(string $stateKey, int $blogId): ?array
     {
-        $batch = get_transient($transientKey);
+        $batch = RunState::get($stateKey);
 
         if ($batch === false) {
             return null;
@@ -107,7 +108,7 @@ final class BatchJobRunner
         $progress = $this->computeProgress($blogId, $batch['attachment_ids'], $batch['job_type'] ?? 'push_attachment', $batch['job_ids'] ?? []);
 
         if ($progress['done']) {
-            delete_transient($transientKey);
+            RunState::delete($stateKey);
         }
 
         return $progress;
@@ -119,9 +120,9 @@ final class BatchJobRunner
      *
      * @return array{total: int, offloaded: int, failed: int, remaining: int, done: bool}|null
      */
-    public function progress(string $transientKey, int $blogId): ?array
+    public function progress(string $stateKey, int $blogId): ?array
     {
-        $batch = get_transient($transientKey);
+        $batch = RunState::get($stateKey);
 
         if ($batch === false) {
             return null;
@@ -140,9 +141,9 @@ final class BatchJobRunner
      *
      * @return array{total: int, offloaded: int, failed: int, remaining: int, done: bool}
      */
-    public function stop(string $transientKey, int $blogId): array
+    public function stop(string $stateKey, int $blogId): array
     {
-        $batch = get_transient($transientKey);
+        $batch = RunState::get($stateKey);
 
         if ($batch === false) {
             return ['total' => 0, 'offloaded' => 0, 'failed' => 0, 'remaining' => 0, 'done' => true];
@@ -172,7 +173,7 @@ final class BatchJobRunner
         }
 
         $progress = $this->computeProgress($blogId, $batch['attachment_ids'], $jobType, $batch['job_ids'] ?? []);
-        delete_transient($transientKey);
+        RunState::delete($stateKey);
 
         return $progress;
     }

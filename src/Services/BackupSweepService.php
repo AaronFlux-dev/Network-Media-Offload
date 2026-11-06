@@ -15,6 +15,7 @@ use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
 use NetworkMediaOffload\Support\NamedLock;
 use NetworkMediaOffload\Support\ObjectKeyGenerator;
+use NetworkMediaOffload\Support\RunState;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -38,7 +39,7 @@ final class BackupSweepService
 {
     private const BATCH_SIZE = 25;
     private const CRON_TIME_BUDGET_SECONDS = 20;
-    private const CURSOR_TRANSIENT_PREFIX = 'network_media_offload_backup_cursor_';
+    private const CURSOR_STATE_PREFIX = 'network_media_offload_backup_cursor_';
     private const LOCK_NAME = 'backup_sweep';
     private const HISTORY_RESET_OPTION = 'network_media_offload_backup_history_reset_at';
 
@@ -142,8 +143,8 @@ final class BackupSweepService
             return $this->progress($run->id, false, true);
         }
 
-        $cursorKey = self::CURSOR_TRANSIENT_PREFIX . $run->id;
-        $cursor = get_site_transient($cursorKey);
+        $cursorKey = self::CURSOR_STATE_PREFIX . $run->id;
+        $cursor = RunState::get($cursorKey);
 
         if (! is_array($cursor)) {
             $cursor = ['archive' => 0, 'mirror' => 0];
@@ -186,7 +187,7 @@ final class BackupSweepService
             return $this->progress($run->id, true);
         }
 
-        set_site_transient($cursorKey, $cursor, DAY_IN_SECONDS);
+        RunState::set($cursorKey, $cursor, DAY_IN_SECONDS);
 
         return $this->progress($run->id, false);
     }
@@ -407,7 +408,7 @@ final class BackupSweepService
     private function finish(BackupRun $run): void
     {
         $this->runs->complete($run->id);
-        delete_site_transient(self::CURSOR_TRANSIENT_PREFIX . $run->id);
+        RunState::delete(self::CURSOR_STATE_PREFIX . $run->id);
     }
 
     /**

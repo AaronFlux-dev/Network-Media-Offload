@@ -117,6 +117,7 @@ final class PushAttachmentController
                 'done' => __('Finished.', 'network-media-offload'),
                 'stopped' => __('Stopped. Remaining files were not pushed.', 'network-media-offload'),
                 'error' => __('Something went wrong. Try reloading this page.', 'network-media-offload'),
+                'retrying' => __('The connection dropped. Trying again…', 'network-media-offload'),
             ],
         ];
 

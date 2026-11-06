@@ -7,6 +7,7 @@ namespace NetworkMediaOffload\Services;
 use NetworkMediaOffload\Persistence\MediaJobRepository;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Queue\JobDispatcher;
+use NetworkMediaOffload\Support\RunState;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -21,13 +22,13 @@ if (! defined('ABSPATH')) {
  * file back from the backup. See
  * plan/12-STAGING-AND-DISASTER-RECOVERY.md A4.
  *
- * Network-wide, so its progress lives in a site transient rather than
+ * Network-wide, so its progress is one `RunState` rather than
  * `BatchJobRunner`'s per-site one; the jobs themselves are ordinary
  * queue jobs, finished by cron even if the popup is closed.
  */
 final class NetworkAuditService
 {
-    private const TRANSIENT_KEY = 'network_media_offload_network_audit';
+    private const STATE_KEY = 'network_media_offload_network_audit';
     private const JOB_TYPE = 'audit_attachment';
 
     public function __construct(
@@ -86,7 +87,7 @@ final class NetworkAuditService
             $jobIds[] = $this->jobs->create($target['blog_id'], $target['media_object_id'], $target['revision'], self::JOB_TYPE)->id;
         }
 
-        set_site_transient(self::TRANSIENT_KEY, ['bucket' => $bucketName, 'job_ids' => $jobIds], DAY_IN_SECONDS);
+        RunState::set(self::STATE_KEY, ['bucket' => $bucketName, 'job_ids' => $jobIds], DAY_IN_SECONDS);
 
         return $this->tick() ?? $this->compute($bucketName, $jobIds);
     }
@@ -96,7 +97,7 @@ final class NetworkAuditService
      */
     public function tick(): ?array
     {
-        if (! is_array(get_site_transient(self::TRANSIENT_KEY))) {
+        if (! is_array(RunState::get(self::STATE_KEY))) {
             return null;
         }
 
@@ -105,7 +106,7 @@ final class NetworkAuditService
         $progress = $this->progress();
 
         if ($progress !== null && $progress['done']) {
-            delete_site_transient(self::TRANSIENT_KEY);
+            RunState::delete(self::STATE_KEY);
         }
 
         return $progress;
@@ -116,7 +117,7 @@ final class NetworkAuditService
      */
     public function progress(): ?array
     {
-        $state = get_site_transient(self::TRANSIENT_KEY);
+        $state = RunState::get(self::STATE_KEY);
 
         return is_array($state) ? $this->compute($state['bucket'], $state['job_ids']) : null;
     }
@@ -131,7 +132,7 @@ final class NetworkAuditService
     public function stop(): array
     {
         $progress = $this->progress();
-        delete_site_transient(self::TRANSIENT_KEY);
+        RunState::delete(self::STATE_KEY);
 
         return $progress !== null
             ? ['done' => true] + $progress

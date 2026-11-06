@@ -17,6 +17,7 @@ require_once $network_media_offload_autoloader;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\Schema;
 use NetworkMediaOffload\Persistence\Tables;
+use NetworkMediaOffload\Support\RunState;
 use NetworkMediaOffload\Support\Secrets;
 
 // Only ever destroys data if the network admin explicitly opted into
@@ -46,3 +47,9 @@ foreach ([
 delete_network_option(null, Schema::DB_VERSION_OPTION);
 delete_network_option(null, Secrets::KEY_OPTION);
 delete_network_option(null, 'network_media_offload_backup_history_reset_at');
+
+// Progress left by a batch, audit, restore or backup still running.
+$wpdb->query($wpdb->prepare(
+    "DELETE FROM {$wpdb->sitemeta} WHERE meta_key LIKE %s",
+    $wpdb->esc_like(RunState::OPTION_PREFIX) . '%'
+));

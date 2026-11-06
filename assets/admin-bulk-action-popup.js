@@ -18,6 +18,9 @@ window.NMOBulkPopup = (function () {
     var overlay = null;
     var els = {};
     var state = { config: null, pollTimer: null };
+    // About 30 seconds of retries in all before a tick is given up on.
+    var MAX_TICK_RETRIES = 5;
+    var RETRY_DELAY_MS = 2000;
 
     function ensureDom() {
         if (overlay) {
@@ -216,7 +219,23 @@ window.NMOBulkPopup = (function () {
      * in-flight requests), per plan/07-OPEN-QUESTIONS.md #32.
      */
     function poll() {
+        tick(0);
+    }
+
+    /**
+     * A tick that never got an answer (the connection was dropped, or a
+     * proxy sent an error page instead of JSON) is tried again before the
+     * popup gives up: every tick is safe to repeat, since the server locks
+     * each batch and only counts what is done. Managed hosts drop a
+     * request now and then, and one dropped request used to end the
+     * popup with "Something went wrong" while the work carried on.
+     */
+    function tick(failures) {
         ajax(state.config.tickAction, state.config.extraFields).then(function (json) {
+            if (!state.pollTimer) {
+                return;
+            }
+
             if (!json.success) {
                 els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
                 stopPolling();
@@ -233,6 +252,18 @@ window.NMOBulkPopup = (function () {
 
             state.pollTimer = setTimeout(poll, state.config.pollDelayMs || 800);
         }).catch(function () {
+            if (!state.pollTimer) {
+                return;
+            }
+
+            if (failures < MAX_TICK_RETRIES) {
+                els.progressText.textContent = i18n('retrying', 'The connection dropped. Trying again…');
+                state.pollTimer = setTimeout(function () {
+                    tick(failures + 1);
+                }, RETRY_DELAY_MS * (failures + 1));
+                return;
+            }
+
             els.progressText.textContent = i18n('error', 'Something went wrong. Try reloading this page.');
             stopPolling();
             showCloseAction();
