@@ -7,6 +7,19 @@ logged and when.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-06
+
+### Fixed
+- "Back up now", "Audit all sites using this bucket" and the other
+  progress popups no longer stop with "Something went wrong" when one
+  request is dropped: a tick that gets no answer is tried again, for
+  about 30 seconds, before the popup gives up.
+- The progress of a running batch, audit, restore or backup is kept in
+  the database instead of a transient. On a site with a persistent
+  object cache (Redis), any plugin that flushed the cache erased it, so
+  the popup reported that nothing was running and a restore could lose
+  its place.
+
 ## [0.2.0] - 2026-11-02
 
 ### Added
