@@ -24,6 +24,11 @@ final class BucketFileDownloader
 {
     public static function download(SpacesClient $client, MediaObjectFile $file, string $basedir): bool
     {
+        // Never write outside the uploads folder, whatever the row says.
+        if (! AttachmentRelativePath::isSafe($file->relativeLocalPath)) {
+            return false;
+        }
+
         $destination = $basedir . $file->relativeLocalPath;
         $directory = dirname($destination);
 

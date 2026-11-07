@@ -15,13 +15,25 @@ if (! defined('ABSPATH')) {
  */
 final class ObjectKeyGenerator
 {
+    /**
+     * @throws \InvalidArgumentException for a path that could escape the
+     *     site's folder, or an unknown bucket mode. Callers get paths from
+     *     `AttachmentFiles`, which already drops unsafe ones, so this is
+     *     a backstop (plan/07-OPEN-QUESTIONS.md #56, L7/L8).
+     */
     public static function generate(string $bucketMode, int $blogId, string $relativeLocalPath): string
     {
         $relativePath = ltrim(str_replace('\\', '/', $relativeLocalPath), '/');
 
-        return $bucketMode === 'dedicated'
-            ? 'uploads/' . $relativePath
-            : 'sites/' . $blogId . '/uploads/' . $relativePath;
+        if (! AttachmentRelativePath::isSafe($relativePath)) {
+            throw new \InvalidArgumentException('Unsafe relative path for an object key.');
+        }
+
+        return match ($bucketMode) {
+            'dedicated' => 'uploads/' . $relativePath,
+            'shared' => 'sites/' . $blogId . '/uploads/' . $relativePath,
+            default => throw new \InvalidArgumentException('Unknown bucket mode: ' . $bucketMode),
+        };
     }
 
     /**

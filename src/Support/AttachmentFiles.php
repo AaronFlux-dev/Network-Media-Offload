@@ -118,6 +118,10 @@ final class AttachmentFiles
 
             $relativeDerivative = $relativeDir . $size['file'];
 
+            if (! AttachmentRelativePath::isSafe($relativeDerivative)) {
+                continue;
+            }
+
             // Dedupe: multiple registered sizes can produce identical
             // output (same crop/dimensions collapsing to one file) —
             // one physical file gets one row, per

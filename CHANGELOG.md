@@ -32,6 +32,15 @@ logged and when.
 - If the database refuses to record a new push job, the attachment now
   stays "Not yet pushed" instead of showing "Queued" with nothing behind
   it, and progress popups and the network audit still finish.
+- File paths from attachment metadata that point outside the uploads
+  folder (`..`, absolute paths) are ignored, so they can never decide
+  which local file is removed, where a pulled file is written, or what
+  bucket key is used.
+- Delivery URLs now encode each part of the file's bucket path, so a
+  file name with a space, `#` or `?` still loads.
+- The "Push to bucket" link only works for the attachment it was made
+  for, and its result notice can no longer be made to show arbitrary
+  text through the page address.
 
 ## [0.2.1] - 2026-11-06
 

@@ -78,6 +78,16 @@ trait RepositoryWrites
         global $wpdb;
 
         $columns = array_keys($data);
+
+        // Column names go into the SQL unescaped. Every caller passes
+        // fixed names today; this keeps it that way
+        // (plan/07-OPEN-QUESTIONS.md #56, I1).
+        foreach ($columns as $column) {
+            if (! is_string($column) || ! preg_match('/^[a-z_]+$/', $column)) {
+                throw new \InvalidArgumentException('Invalid column name for an upsert.');
+            }
+        }
+
         $columnList = implode(', ', $columns);
         $placeholders = [];
         $values = [];

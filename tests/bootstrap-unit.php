@@ -227,6 +227,13 @@ if (! function_exists('image_get_intermediate_size')) {
     }
 }
 
+if (! function_exists('absint')) {
+    function absint($maybeint)
+    {
+        return abs((int) $maybeint);
+    }
+}
+
 // uninstall.php's per-site loop: two sites, and every call recorded in
 // $__nmo_test_uninstall_calls in order.
 if (! function_exists('get_sites')) {

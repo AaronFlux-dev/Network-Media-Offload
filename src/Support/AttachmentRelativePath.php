@@ -18,12 +18,35 @@ if (! defined('ABSPATH')) {
  */
 final class AttachmentRelativePath
 {
+    /**
+     * Attachment metadata is editable by anything that can write post
+     * meta, and these paths decide which local files are removed and
+     * where pulled files are written. A path that could leave the
+     * uploads folder (a `..` segment, an absolute path, a drive letter,
+     * a null byte) is never used. See plan/07-OPEN-QUESTIONS.md #56
+     * (L5/L6).
+     */
+    public static function isSafe(string $relativePath): bool
+    {
+        if ($relativePath === '' || str_contains($relativePath, "\0")) {
+            return false;
+        }
+
+        $normalized = str_replace('\\', '/', $relativePath);
+
+        if (str_starts_with($normalized, '/') || preg_match('/^[A-Za-z]:/', $normalized)) {
+            return false;
+        }
+
+        return ! in_array('..', explode('/', $normalized), true);
+    }
+
     public static function original(int $attachmentId): ?string
     {
         $metadata = wp_get_attachment_metadata($attachmentId);
 
         if (is_array($metadata) && isset($metadata['file']) && is_string($metadata['file'])) {
-            return $metadata['file'];
+            return self::isSafe($metadata['file']) ? $metadata['file'] : null;
         }
 
         $absolute = get_attached_file($attachmentId);
@@ -53,8 +76,9 @@ final class AttachmentRelativePath
 
         $dir = dirname($original);
         $dir = ($dir === '.' || $dir === '') ? '' : trailingslashit($dir);
+        $path = $dir . $metadata['sizes'][$size]['file'];
 
-        return $dir . $metadata['sizes'][$size]['file'];
+        return self::isSafe($path) ? $path : null;
     }
 
     /**

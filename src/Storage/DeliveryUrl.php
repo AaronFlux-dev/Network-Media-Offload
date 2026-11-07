@@ -24,6 +24,11 @@ final class DeliveryUrl
 
         $domain = rtrim(preg_replace('#^https?://#', '', $domain), '/');
 
-        return "https://{$domain}/{$objectKey}";
+        // Each path segment is encoded, so a key with a space, `#`, `?`
+        // or `%` still points at that object (plan/07-OPEN-QUESTIONS.md
+        // #56, L4). The `/` separators are kept.
+        $path = implode('/', array_map('rawurlencode', explode('/', $objectKey)));
+
+        return "https://{$domain}/{$path}";
     }
 }

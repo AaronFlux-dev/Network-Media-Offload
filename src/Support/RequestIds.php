@@ -33,6 +33,11 @@ final class RequestIds
             return $default;
         }
 
-        return array_map('absint', $_POST[$key]);
+        // A nested array would cast to 1 and select attachment 1, so only
+        // scalar values are read, and 0 is never a real ID
+        // (plan/07-OPEN-QUESTIONS.md #56, I3).
+        $ids = array_map('absint', array_filter($_POST[$key], 'is_scalar'));
+
+        return array_values(array_filter($ids, static fn (int $id) => $id > 0));
     }
 }

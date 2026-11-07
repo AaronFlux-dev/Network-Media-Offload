@@ -136,8 +136,17 @@ final class PushAttachmentController
                 ['action' => self::ACTION, 'attachment_id' => $attachmentId],
                 admin_url('admin-post.php')
             ),
-            self::NONCE_ACTION
+            self::nonceAction($attachmentId)
         );
+    }
+
+    /**
+     * Bound to the attachment, so a push link can't be reused for a
+     * different one (plan/07-OPEN-QUESTIONS.md #56, L2).
+     */
+    private static function nonceAction(int $attachmentId): string
+    {
+        return self::NONCE_ACTION . '_' . $attachmentId;
     }
 
     /**
@@ -240,13 +249,13 @@ final class PushAttachmentController
             wp_die(esc_html__('You do not have permission to do this.', 'network-media-offload'));
         }
 
-        check_admin_referer(self::NONCE_ACTION);
+        $attachmentId = isset($_GET['attachment_id']) ? absint($_GET['attachment_id']) : 0;
+
+        check_admin_referer(self::nonceAction($attachmentId));
 
         if (! $this->isCurrentSiteConnected()) {
             $this->redirectWithResult(false, $this->unconfiguredSiteMessage());
         }
-
-        $attachmentId = isset($_GET['attachment_id']) ? absint($_GET['attachment_id']) : 0;
 
         if ($attachmentId <= 0 || get_post_type($attachmentId) !== 'attachment') {
             wp_die(esc_html__('Invalid attachment.', 'network-media-offload'));
@@ -257,13 +266,17 @@ final class PushAttachmentController
         $this->redirectWithResult($result->success, $result->message);
     }
 
+    /**
+     * The message is kept for this user for one page load, not put in
+     * the URL, so a crafted link can't make the notice say anything
+     * (plan/07-OPEN-QUESTIONS.md #56, L1).
+     */
     private function redirectWithResult(bool $success, string $message): void
     {
+        set_transient(self::resultMessageKey(), $message, MINUTE_IN_SECONDS * 5);
+
         $redirectUrl = add_query_arg(
-            [
-                'network_media_offload_result' => $success ? 'success' : 'failure',
-                'network_media_offload_message' => rawurlencode($message),
-            ],
+            ['network_media_offload_result' => $success ? 'success' : 'failure'],
             wp_get_referer() ?: admin_url('upload.php')
         );
 
@@ -283,16 +296,25 @@ final class PushAttachmentController
             return;
         }
 
+        $message = get_transient(self::resultMessageKey());
+        delete_transient(self::resultMessageKey());
+
+        if (! is_string($message) || $message === '') {
+            return;
+        }
+
         $isSuccess = $_GET['network_media_offload_result'] === 'success';
-        $message = isset($_GET['network_media_offload_message'])
-            ? sanitize_text_field(wp_unslash($_GET['network_media_offload_message']))
-            : '';
 
         printf(
             '<div class="notice %s is-dismissible"><p>%s</p></div>',
             $isSuccess ? 'notice-success' : 'notice-error',
             esc_html($message)
         );
+    }
+
+    private static function resultMessageKey(): string
+    {
+        return 'network_media_offload_push_result_' . get_current_user_id();
     }
 
     private function isCurrentSiteConnected(): bool
