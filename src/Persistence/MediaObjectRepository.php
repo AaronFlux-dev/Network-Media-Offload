@@ -187,13 +187,22 @@ final class MediaObjectRepository
         global $wpdb;
 
         if ($status === 'not_yet_pushed') {
-            $rows = $wpdb->get_col($wpdb->prepare(
-                'SELECT p.ID FROM ' . $wpdb->posts . ' p
-                 LEFT JOIN ' . Tables::objects() . " o ON o.attachment_id = p.ID AND o.blog_id = %d
-                 WHERE p.post_type = 'attachment' AND p.post_status != 'trash'
-                 AND (o.id IS NULL OR o.status = 'local_only')",
-                $blogId
-            ));
+            // `$wpdb->posts` is the current site's table, so it must be
+            // $blogId's, same as findUnoffloadedAttachmentIdsForSite()
+            // (plan/07-OPEN-QUESTIONS.md #56, M4).
+            switch_to_blog($blogId);
+
+            try {
+                $rows = $wpdb->get_col($wpdb->prepare(
+                    'SELECT p.ID FROM ' . $wpdb->posts . ' p
+                     LEFT JOIN ' . Tables::objects() . " o ON o.attachment_id = p.ID AND o.blog_id = %d
+                     WHERE p.post_type = 'attachment' AND p.post_status != 'trash'
+                     AND (o.id IS NULL OR o.status = 'local_only')",
+                    $blogId
+                ));
+            } finally {
+                restore_current_blog();
+            }
 
             return array_map('intval', $rows);
         }

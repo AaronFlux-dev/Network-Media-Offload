@@ -79,7 +79,14 @@ final class MediaJobRepository
         return (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . Tables::jobs() . " WHERE status = 'pending'");
     }
 
-    public function create(int $blogId, int $mediaObjectId, int $revision, string $jobType = 'push_attachment'): MediaJob
+    /**
+     * Returns null if no job could be created: the insert failed and no
+     * other request created one meanwhile. Logged, never thrown, since
+     * this runs inside upload and edit hooks where an exception would
+     * break the upload itself. Callers must not record the object as
+     * queued in that case (plan/07-OPEN-QUESTIONS.md #56, M2).
+     */
+    public function create(int $blogId, int $mediaObjectId, int $revision, string $jobType = 'push_attachment'): ?MediaJob
     {
         $existing = $this->findPendingOrProcessing($mediaObjectId, $revision, $jobType);
 
@@ -103,9 +110,16 @@ final class MediaJobRepository
             'updated_at' => $now,
         ], ['%s', '%d', '%d', '%d', '%s', '%d', '%s', '%s', '%s']);
 
-        $id = (int) $wpdb->insert_id;
+        // insert_id is 0 after a failed insert, so it can't be trusted;
+        // the row is read back instead, which also picks up a job a
+        // concurrent request created first.
+        $job = $this->findPendingOrProcessing($mediaObjectId, $revision, $jobType);
 
-        return new MediaJob($id, $jobType, $blogId, $mediaObjectId, $revision, 'pending', 0);
+        if ($job === null) {
+            error_log(sprintf('[network-media-offload] Could not create a %s job for media object %d: %s', $jobType, $mediaObjectId, $wpdb->last_error));
+        }
+
+        return $job;
     }
 
     /**

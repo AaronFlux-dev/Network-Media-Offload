@@ -29,6 +29,9 @@ logged and when.
   cancel a pending push from an edit or a pending bucket delete for the
   same files, and stopping one push run could leave another one stuck
   short of 100%.
+- If the database refuses to record a new push job, the attachment now
+  stays "Not yet pushed" instead of showing "Queued" with nothing behind
+  it, and progress popups and the network audit still finish.
 
 ## [0.2.1] - 2026-11-06
 

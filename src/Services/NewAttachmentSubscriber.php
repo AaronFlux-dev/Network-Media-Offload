@@ -88,7 +88,8 @@ final class NewAttachmentSubscriber
             return;
         }
 
-        $this->jobs->create($blogId, $mediaObject->id, $mediaObject->currentRevision);
-        $this->objects->markQueued($mediaObject->id);
+        if ($this->jobs->create($blogId, $mediaObject->id, $mediaObject->currentRevision) !== null) {
+            $this->objects->markQueued($mediaObject->id);
+        }
     }
 }

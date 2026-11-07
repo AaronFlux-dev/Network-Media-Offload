@@ -107,8 +107,7 @@ final class AttachmentEditedSubscriber
             && $networkSettings->hasCredentials()
             && $networkSettings->hasBucketForSite($siteSettings);
 
-        if ($canEnqueue) {
-            $this->jobs->create($blogId, $mediaObject->id, $newRevision);
+        if ($canEnqueue && $this->jobs->create($blogId, $mediaObject->id, $newRevision) !== null) {
             $this->objects->markQueued($mediaObject->id);
         } else {
             // No job means nothing will ever re-verify this — leaving

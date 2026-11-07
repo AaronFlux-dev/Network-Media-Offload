@@ -16,8 +16,17 @@ final class FakeWpdb
     public string $options = 'wp_options';
     public string $last_error = '';
 
-    /** @var array<string, mixed>|null what `get_row()` returns */
+    /** @var array<string, mixed>|null what `get_row()` returns once `$rowQueue` is empty */
     public ?array $row = null;
+
+    /** @var array<int, array<string, mixed>|null> queued answers for get_row(), oldest first */
+    public array $rowQueue = [];
+
+    /** @var array<int, array{table: string, data: array<string, mixed>}> */
+    public array $inserts = [];
+
+    /** What `insert()` reports: rows inserted, or false for a failed write. */
+    public int|false $insertReturn = 1;
     public int $insert_id = 0;
 
     /** @var array<int, array{table: string, data: array<string, mixed>, where: array<string, mixed>}> */
@@ -67,7 +76,18 @@ final class FakeWpdb
     {
         $this->selects[] = $query;
 
-        return $this->row;
+        return $this->rowQueue === [] ? $this->row : array_shift($this->rowQueue);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function insert(string $table, array $data, mixed $formats = null): int|false
+    {
+        $this->inserts[] = ['table' => $table, 'data' => $data];
+        $this->insert_id = $this->insertReturn === false ? 0 : $this->insert_id + 1;
+
+        return $this->insertReturn;
     }
 
     public function query(string $query): int|false

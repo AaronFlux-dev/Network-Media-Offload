@@ -67,6 +67,13 @@ final class BatchJobRunner
         foreach ($attachmentIds as $attachmentId) {
             $mediaObject = $this->objects->findOrCreate($blogId, $attachmentId);
             $job = $this->jobs->create($blogId, $mediaObject->id, $mediaObject->currentRevision, $jobType);
+
+            // No job, nothing to wait for: the batch still finishes once
+            // its other jobs are done (see noJobLeft()).
+            if ($job === null) {
+                continue;
+            }
+
             $jobIds[] = $job->id;
 
             if ($jobType === 'push_attachment') {

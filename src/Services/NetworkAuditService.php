@@ -84,7 +84,11 @@ final class NetworkAuditService
         $jobIds = [];
 
         foreach ($this->objectFiles->findAuditTargetsInBucket($bucketName) as $target) {
-            $jobIds[] = $this->jobs->create($target['blog_id'], $target['media_object_id'], $target['revision'], self::JOB_TYPE)->id;
+            $job = $this->jobs->create($target['blog_id'], $target['media_object_id'], $target['revision'], self::JOB_TYPE);
+
+            if ($job !== null) {
+                $jobIds[] = $job->id;
+            }
         }
 
         RunState::set(self::STATE_KEY, ['bucket' => $bucketName, 'job_ids' => $jobIds], DAY_IN_SECONDS);
@@ -154,7 +158,9 @@ final class NetworkAuditService
             'audited' => $counts['done'],
             'failed' => $counts['failed'],
             'remaining' => $counts['remaining'],
-            'done' => $total === 0 || $counts['done'] + $counts['failed'] >= $total,
+            // Also done once nothing is waiting or running: deleting an
+            // attachment mid-audit cancels its pending audit job.
+            'done' => $total === 0 || $counts['done'] + $counts['failed'] >= $total || $counts['remaining'] === 0,
         ];
     }
 }
