@@ -999,7 +999,7 @@ independent review and browser test; Part B with the differences in B10.
 logged before.** `08-WORKING-RULES.md` §5 requires every audit finding
 to be logged here and fixed or deferred with a reason; only H2 and H3
 were. Each finding was checked against the code on 2026-11-06 (version
-0.2.1). Fixed the same day, each with a unit test, except L9 (deferred) and
+0.2.1). Fixed the same day in 0.2.2, each with a unit test, except L9 (deferred) and
 M5 and I2 (not issues).
 
 *Already covered elsewhere:*

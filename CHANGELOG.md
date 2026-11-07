@@ -7,6 +7,8 @@ logged and when.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-11-06
+
 ### Fixed
 - "Remove all plugin data" now also removes each site's setup-notice
   flag, each attachment's recorded bucket location, and the plugin's

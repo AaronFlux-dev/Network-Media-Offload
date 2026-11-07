@@ -6,7 +6,7 @@ bucket or share one bucket with the rest of the network.
 
 ## Status
 
-Version 0.2.1. Phases 1 to 8 of
+Version 0.2.2. Phases 1 to 8 of
 [`plan/06-ROADMAP.md`](plan/06-ROADMAP.md) are built. In short:
 
 - Media Library files are pushed to the bucket manually (one at a time
