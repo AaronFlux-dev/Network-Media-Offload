@@ -20,7 +20,11 @@ network-wide state here).
   find it in the DigitalOcean dashboard. There's no separate "endpoint"
   field: the endpoint is always derived from the region
   (`https://{region}.digitaloceanspaces.com`), so the two can't
-  disagree. Saved keys are shown masked, with a **Replace** button.
+  disagree. The region must be a plain region code such as `nyc3`;
+  anything else is refused by the save and by Test Connection. Saved
+  keys are shown masked, with a **Replace** button. If the database
+  rejects a save, the page says so instead of "Settings saved" (the
+  per-site screen does the same).
 - **Test Connection** button: tests whatever is currently in the form,
   saved or not, and reports success or failure in plain language. In
   dedicated mode it checks every configured dedicated bucket, not just

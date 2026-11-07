@@ -999,8 +999,8 @@ independent review and browser test; Part B with the differences in B10.
 logged before.** `08-WORKING-RULES.md` §5 requires every audit finding
 to be logged here and fixed or deferred with a reason; only H2 and H3
 were. Each finding was checked against the code on 2026-11-06 (version
-0.2.1). No code changed with this entry. "Open" means the problem is
-still in the code and needs a fix or an explicit deferral.
+0.2.1). Fixed the same day, each with a unit test, except L9 (deferred) and
+M5 and I2 (not issues).
 
 *Already covered elsewhere:*
 - **H2** (`NewAttachmentSubscriber` queued a push with no local file):
@@ -1015,16 +1015,18 @@ still in the code and needs a fix or an explicit deferral.
 
 *High:*
 - **H1. A failed decrypt wipes the stored credentials on the next
-  settings save.** Open. `NetworkSettingsRepository::decryptOrEmpty()`
+  settings save.** Was open. `NetworkSettingsRepository::decryptOrEmpty()`
   still returns `''` on a failed decrypt, and `save()` re-encrypts
   `$current->accessKey`/`secretKey` when the field is left blank. If the
   key option is missing, `Secrets::key()` generates a new key, so every
   decrypt fails; saving any unrelated setting then stores empty
   credentials over the real ones. Data loss.
+  **Fixed:** `save()` keeps the stored ciphertext byte for byte when a
+  field is left blank (`NetworkSettingsSaveTest`).
 
 *Medium:*
 - **M1. Push adopts an existing bucket object on size and MD5 alone.**
-  Open. `PushAttachmentService::pushOneFile()` marks a matching object
+  Was open. `PushAttachmentService::pushOneFile()` marks a matching object
   verified without checking its `attachment-id`/`blog-id` metadata, so a
   new attachment can share a key with a deleted one's still-verified
   row. The backup path handles shared keys
@@ -1033,28 +1035,39 @@ still in the code and needs a fix or an explicit deferral.
   bucket does not: its ETag check matches both rows, so a "Retry delete"
   on the old attachment deletes the new one's live object. Related to
   #24.
-- **M2. `MediaJobRepository::create()` doesn't check the insert.** Open.
+  **Fixed:** with another verified row at the key, the row is retired
+  and the bucket is not touched, as in `archive()`
+  (`RemoveFromLiveBucketTest`).
+- **M2. `MediaJobRepository::create()` doesn't check the insert.** Was open.
   A failed insert returns a job with id 0. `NewAttachmentSubscriber` and
   `AttachmentEditedSubscriber` then call `markQueued()`, so the
   attachment shows "Queued" forever with no job behind it, and a
   non-push batch or network audit never reaches "done."
-- **M3. Upsert failures only reach `error_log`.** Open.
+  **Fixed:** `create()` reads the job back and returns null (logged,
+  never thrown, since it runs in upload and edit hooks); callers only
+  mark an object queued when a job exists (`JobCreateTest`).
+- **M3. Upsert failures only reach `error_log`.** Was open.
   `RepositoryWrites::upsertOnUniqueKey()` returns `void`, so
   `NetworkSettingsRepository::save()` and both `SiteSettingsRepository`
   save methods report success when nothing was written. That includes
   turning off local-copy removal or "Remove all plugin data."
+  **Fixed:** it returns false on a failed write, and both settings
+  screens show an error instead of "Settings saved"
+  (`NetworkSettingsSaveTest`).
 - **M4. `findAttachmentIdsForStatusFilter()`'s `not_yet_pushed` branch
-  reads `$wpdb->posts` without `switch_to_blog()`.** Open but not
+  reads `$wpdb->posts` without `switch_to_blog()`.** Was open but not
   triggered: both callers in `MediaLibraryStatusFilter` pass
   `get_current_blog_id()`, and `LocalCleanupService` uses a branch that
   doesn't read posts.
+  **Fixed:** the branch switches to the site, as
+  `findUnoffloadedAttachmentIdsForSite()` does.
 - **M5. `MediaObjectRepository::findById()` has no blog scoping.** Not
   an issue today. The only caller fed by request input,
   `SiteSettingsController::handleRetryDelete()`, checks
   `blogId === get_current_blog_id()`. The rest pass IDs from the
   plugin's own job and file rows.
 - **M6. Stopping a batch cancels jobs by media object, not by batch.**
-  Open, and wider than the audit said. `BatchJobRunner::stop()` calls
+  Was open, and wider than the audit said. `BatchJobRunner::stop()` calls
   `deletePendingForMediaObjects()`, which deletes every pending job of
   any type for those objects. Stopping a push batch strands another
   batch that shares the object (its progress never finishes). Stopping
@@ -1062,39 +1075,63 @@ still in the code and needs a fix or an explicit deferral.
   deletes an unrelated pending push job from an edit, leaving the object
   `queued` with no job, or a `delete_remote_files` job, leaving the
   bucket files behind with no failure shown. Related to #24.
-- **M7. `region` is not validated before building the endpoint.** Open.
+  **Fixed:** `stop()` cancels the batch's own pending jobs by the job
+  ids it saved (`MediaJobRepository::deletePendingByIds()`), and a
+  batch or network audit is done once none of its jobs are waiting or
+  running (`BatchStopTest`).
+- **M7. `region` is not validated before building the endpoint.** Was open.
   `NetworkSettingsController::handleSave()` and `handleTestConnection()`
   only `sanitize_text_field()` it, and `SpacesEndpoint::forRegion()`
   concatenates it into the host. Only a super admin can set it.
+  **Fixed:** `SpacesEndpoint::isValidRegion()` is checked on save and
+  by Test Connection, and `forRegion()` throws on anything else
+  (`SpacesEndpointTest`).
 
 *Low and informational:*
 - **L1.** Push result notice prints any `network_media_offload_message`
-  from the URL (escaped). Open: `PushAttachmentController::renderResultNotice()`.
-- **L2.** "Push to bucket" nonce isn't bound to the attachment. Open:
+  from the URL (escaped). Was open: `PushAttachmentController::renderResultNotice()`.
+  **Fixed:** the message is kept in a per-user transient; the URL
+  carries only success or failure.
+- **L2.** "Push to bucket" nonce isn't bound to the attachment. Was open:
   `PushAttachmentController::buildPushUrl()` and `handle()`.
+  **Fixed:** the nonce action includes the attachment ID. The site
+  screen's Retry delete, Remove and Restore links still use unbound
+  nonces; they need `manage_options` and re-check the row's status.
 - **L3.** Dedicated buckets saved for blog IDs that aren't real sites.
-  Open: `NetworkSettingsController::saveDedicatedBuckets()`.
-- **L4.** `DeliveryUrl::build()` doesn't URL-encode the key. Open.
+  Was open: `NetworkSettingsController::saveDedicatedBuckets()`.
+  **Fixed:** IDs where `get_site()` is null are skipped.
+- **L4.** `DeliveryUrl::build()` doesn't URL-encode the key. Was open.
   Uploaded names are sanitized, so only imported names are at risk.
+  **Fixed:** each key segment is `rawurlencode`d.
 - **L5/L6.** `AttachmentRelativePath::original()` returns metadata
   `file` with no containment check, and `LocalFileRemover::remove()`
-  has none either. Open. The same unchecked relative paths now also
+  has none either. Was open. The same unchecked relative paths now also
   decide where `BucketFileDownloader::download()` writes (pull and
   regenerate). Not reachable from request input.
-- **L7.** `ObjectKeyGenerator::generate()` doesn't reject `../`. Open;
+  **Fixed:** `AttachmentRelativePath::isSafe()` rejects `..`,
+  absolute, drive-letter and null-byte paths in `original()`,
+  `forSize()`, `AttachmentFiles` and `BucketFileDownloader`, so the
+  remover only gets paths built from safe ones
+  (`PathAndInputSafetyTest`).
+- **L7.** `ObjectKeyGenerator::generate()` doesn't reject `../`. Was open;
   keys are opaque to the bucket.
+  **Fixed:** it throws on an unsafe path (a backstop; its inputs are
+  already filtered).
 - **L8.** `ObjectKeyGenerator::generate()` treats any value other than
-  `'dedicated'` as shared. Open; the controller only ever saves the two
+  `'dedicated'` as shared. Was open; the controller only ever saves the two
   real values.
+  **Fixed:** an unknown mode throws.
 - **L9.** `head()`-then-`put()` gap in
-  `scripts/repair-moovnation-icon-2-svg.php`. Open, same pattern in
+  `scripts/repair-moovnation-icon-2-svg.php`. Was open, same pattern in
   `scripts/repair-scaled-original-images.php`. Deferred: one-off manual
   scripts, not run concurrently.
 - **I1.** `upsertOnUniqueKey()` interpolates column names from array
-  keys. Open; every caller passes literal keys.
+  keys. Was open; every caller passes literal keys.
+  **Fixed:** column names must match `^[a-z_]+$`.
 - **I2.** `MediaObjectRepository::bumpRevision()` re-reads after the
   increment. Not an issue: two concurrent bumps both get the latest
   revision, and a job for that revision is the right outcome.
 - **I3.** `RequestIds::fromPost()` turns a nested array value into `1`
-  via `absint()`. Open; every caller is capability-checked, so the worst
+  via `absint()`. Was open; every caller is capability-checked, so the worst
   case is attachment ID 1 being added to a selection.
+  **Fixed:** only scalar values are read, and 0 is dropped.

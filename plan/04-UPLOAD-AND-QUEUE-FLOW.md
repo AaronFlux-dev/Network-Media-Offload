@@ -150,7 +150,9 @@ overlapping batch.
 **Pressing Stop** is the only thing that actually halts remaining
 work: any jobs from this batch still `pending` are cancelled and
 removed from the queue, and those attachments go back to "Not yet
-pushed". A file that's mid-upload when Stop is pressed
+pushed". Only this batch's own jobs are cancelled, by the job ids it
+saved when it started; other work on the same files (an edit's push, a
+bucket delete, another batch) is left alone (#56, M6). A file that's mid-upload when Stop is pressed
 finishes that one file first (its result is recorded normally,
 success or failure) rather than being aborted partway through — this
 keeps the "retries never corrupt state" rule intact. Nothing already
