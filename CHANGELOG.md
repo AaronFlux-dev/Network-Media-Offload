@@ -12,6 +12,15 @@ logged and when.
   flag, each attachment's recorded bucket location, and the plugin's
   short-lived messages and caches. Before, these stayed in the database
   after the plugin was deleted.
+- Saving the network settings with the credential fields left blank no
+  longer risks erasing the stored access and secret keys. If they could
+  not be decrypted (for example after the encryption key was lost),
+  the save used to overwrite them with empty values.
+- A settings save the database rejects now says so, on both the
+  network and per-site screens, instead of showing "Settings saved".
+- The region must be a DigitalOcean region code such as "nyc3"; any
+  other value is refused by the save and by Test Connection.
+- Bucket assignments are no longer saved for site IDs that don't exist.
 
 ## [0.2.1] - 2026-11-06
 

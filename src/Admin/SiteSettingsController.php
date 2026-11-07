@@ -242,6 +242,7 @@ final class SiteSettingsController
             'pageSlug' => self::PAGE_SLUG,
             'saveNonceAction' => self::SAVE_NONCE_ACTION,
             'justUpdated' => isset($_GET['updated']),
+            'saveFailed' => isset($_GET['save_failed']),
         ];
 
         extract($view, EXTR_SKIP);
@@ -281,14 +282,16 @@ final class SiteSettingsController
         $enabled = ! empty($_POST['enabled']);
         $rewriteEmbeddedUploadUrls = ! empty($_POST['rewrite_embedded_upload_urls']);
 
-        $this->siteSettings->saveSiteAdminSettings($blogId, $retentionPolicy, $enabled, $rewriteEmbeddedUploadUrls);
+        // A failed write must never read as "Settings saved"
+        // (plan/07-OPEN-QUESTIONS.md #56, M3).
+        $saved = $this->siteSettings->saveSiteAdminSettings($blogId, $retentionPolicy, $enabled, $rewriteEmbeddedUploadUrls);
 
         // A submenu of a real WP core admin file (registerMenu() below
         // uses 'upload.php', not a plugin-owned top-level slug) is
         // served through that file directly, not admin.php — the
         // redirect has to match wherever the menu actually lives.
         wp_safe_redirect(add_query_arg(
-            ['page' => self::PAGE_SLUG, 'updated' => '1'],
+            ['page' => self::PAGE_SLUG, $saved ? 'updated' : 'save_failed' => '1'],
             admin_url('upload.php')
         ));
         exit;

@@ -65,16 +65,15 @@ trait RepositoryWrites
      * ever as safe as that constraint actually being there. Replaces
      * the previous pattern of `SELECT`-then-conditional-`INSERT`/
      * `UPDATE`, which is a real race between the read and the write no
-     * matter how unlikely two simultaneous callers seem. Also, unlike
-     * a bare `$wpdb->insert()`, a failed write here is not silent — it
-     * goes to PHP's own error log, since none of this trait's callers
-     * have a return type built to carry a granular failure back to an
-     * admin screen.
+     * matter how unlikely two simultaneous callers seem. A failed write
+     * goes to PHP's error log and returns false, so a settings save can
+     * tell the admin nothing was saved (plan/07-OPEN-QUESTIONS.md #56,
+     * M3).
      *
      * @param array<string, mixed> $data
      * @param array<int, string> $formats
      */
-    private function upsertOnUniqueKey(string $table, array $data, array $formats): void
+    private function upsertOnUniqueKey(string $table, array $data, array $formats): bool
     {
         global $wpdb;
 
@@ -111,6 +110,10 @@ trait RepositoryWrites
 
         if ($result === false) {
             error_log(sprintf('[network-media-offload] Upsert into %s failed: %s', $table, $wpdb->last_error));
+
+            return false;
         }
+
+        return true;
     }
 }

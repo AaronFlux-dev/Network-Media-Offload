@@ -19,6 +19,7 @@
  * @var string $pageSlug
  * @var string $saveNonceAction
  * @var bool $justUpdated
+ * @var bool $saveFailed
  */
 
 use NetworkMediaOffload\Admin\PushAttachmentController;
@@ -43,6 +44,12 @@ $customDeliveryDomain = $networkSettings->bucketMode === 'dedicated'
     <?php if ($justUpdated) : ?>
         <div class="notice notice-success is-dismissible">
             <p><?php esc_html_e('Settings saved.', 'network-media-offload'); ?></p>
+        </div>
+    <?php endif; ?>
+
+    <?php if ($saveFailed) : ?>
+        <div class="notice notice-error">
+            <p><?php esc_html_e('The settings could not be saved: the database rejected the change, so the settings below are unchanged. Try again, and if it keeps failing, ask the network admin to check the PHP error log.', 'network-media-offload'); ?></p>
         </div>
     <?php endif; ?>
 

@@ -14,6 +14,7 @@ use NetworkMediaOffload\Services\BucketOwnership;
 use NetworkMediaOffload\Services\NetworkAuditService;
 use NetworkMediaOffload\Services\QueueDrainService;
 use NetworkMediaOffload\Services\TestConnectionService;
+use NetworkMediaOffload\Storage\SpacesEndpoint;
 use NetworkMediaOffload\Support\ObjectKeyPreview;
 use NetworkMediaOffload\Support\Secrets;
 
@@ -202,9 +203,7 @@ final class NetworkSettingsController
         // staging push can never carry changed buckets or credentials
         // onto live (plan/12-STAGING-AND-DISASTER-RECOVERY.md E11).
         if (BucketOwnership::instance()->installState() === BucketOwnership::COPY) {
-            set_site_transient(self::backupCheckTransientKey(), __('Nothing was saved: this is a copy of the live database, and its settings can only be changed on the live site.', 'network-media-offload'), MINUTE_IN_SECONDS * 5);
-            wp_safe_redirect(add_query_arg(['page' => self::PAGE_SLUG], network_admin_url('admin.php')));
-            exit;
+            $this->redirectWithError(__('Nothing was saved: this is a copy of the live database, and its settings can only be changed on the live site.', 'network-media-offload'));
         }
 
         $region = sanitize_text_field(wp_unslash($_POST['region'] ?? ''));
@@ -213,6 +212,12 @@ final class NetworkSettingsController
         $bucketMode = ($_POST['bucket_mode'] ?? 'shared') === 'dedicated' ? 'dedicated' : 'shared';
         $sharedBucketName = sanitize_text_field(wp_unslash($_POST['shared_bucket_name'] ?? ''));
         $sharedDeliveryDomain = $this->sanitizeDomain($_POST['shared_delivery_domain'] ?? '');
+
+        // The region goes into the endpoint hostname, so nothing is saved
+        // with a malformed one (plan/07-OPEN-QUESTIONS.md #56, M7).
+        if ($region !== '' && ! SpacesEndpoint::isValidRegion($region)) {
+            $this->redirectWithError(__('Nothing was saved.', 'network-media-offload') . ' ' . TestConnectionService::invalidRegionMessage());
+        }
 
         $current = $this->networkSettings->get();
 
@@ -246,7 +251,7 @@ final class NetworkSettingsController
             $backupError = $conflict . ' ' . __('Backup was not turned on.', 'network-media-offload');
         }
 
-        $this->networkSettings->save(
+        $saved = $this->networkSettings->save(
             $region,
             $accessKeyInput !== '' ? $accessKeyInput : null,
             $secretKeyInput !== '' ? $secretKeyInput : null,
@@ -260,7 +265,13 @@ final class NetworkSettingsController
             $this->backupScheduledHourFromPost()
         );
 
-        $this->saveDedicatedBuckets();
+        // A failed write must never read as "Settings saved": turning off
+        // "Remove all plugin data" or delete-on-delete that silently
+        // didn't stick is the kind of change Safety Rule 8 is about
+        // (plan/07-OPEN-QUESTIONS.md #56, M3).
+        if (! $saved || ! $this->saveDedicatedBuckets()) {
+            $this->redirectWithError(__('Not all of these settings were saved: the database rejected the change. The page below shows what is actually stored. Check the PHP error log, then try again.', 'network-media-offload'));
+        }
 
         // A different backup bucket starts empty, so every file has to be
         // mirrored into it again. Runs made with the old one stop being
@@ -378,6 +389,16 @@ final class NetworkSettingsController
         }
 
         return array_values(array_filter([$sharedBucketName, ...array_values($dedicated)], static fn (string $name) => $name !== ''));
+    }
+
+    /**
+     * Shows $message once on the settings page, without "Settings saved".
+     */
+    private function redirectWithError(string $message): never
+    {
+        set_site_transient(self::backupCheckTransientKey(), $message, MINUTE_IN_SECONDS * 5);
+        wp_safe_redirect(add_query_arg(['page' => self::PAGE_SLUG], network_admin_url('admin.php')));
+        exit;
     }
 
     private static function backupCheckTransientKey(): string
@@ -550,13 +571,18 @@ final class NetworkSettingsController
         return $hour <= 23 ? $hour : null;
     }
 
-    private function saveDedicatedBuckets(): void
+    /**
+     * Returns false if any site's row failed to save.
+     */
+    private function saveDedicatedBuckets(): bool
     {
         $names = $_POST['dedicated_bucket'] ?? null;
 
         if (! is_array($names)) {
-            return;
+            return true;
         }
+
+        $allSaved = true;
 
         $domains = is_array($_POST['dedicated_delivery_domain'] ?? null)
             ? $_POST['dedicated_delivery_domain']
@@ -570,16 +596,20 @@ final class NetworkSettingsController
             // has a `string` parameter type in modern WordPress, so
             // this isn't just a garbage-value risk, it's an uncaught
             // TypeError risk. See plan/07-OPEN-QUESTIONS.md #38.
-            if ($blogId <= 0 || ! is_string($bucketName)) {
+            // A blog ID that isn't a real site would only leave an
+            // orphan row (plan/07-OPEN-QUESTIONS.md #56, L3).
+            if ($blogId <= 0 || ! is_string($bucketName) || get_site($blogId) === null) {
                 continue;
             }
 
-            $this->siteSettings->saveDedicatedBucket(
+            $allSaved = $this->siteSettings->saveDedicatedBucket(
                 $blogId,
                 sanitize_text_field(wp_unslash($bucketName)),
                 $this->sanitizeDomain($domains[$blogId] ?? '')
-            );
+            ) && $allSaved;
         }
+
+        return $allSaved;
     }
 
     /**

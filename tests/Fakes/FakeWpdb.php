@@ -29,6 +29,9 @@ final class FakeWpdb
     /** @var array<int, string> */
     public array $queries = [];
 
+    /** What `query()` reports: rows affected, or false for a failed query. */
+    public int|false $queryReturn = 1;
+
     /** @var array<int, string> every SELECT passed to get_var()/get_results() */
     public array $selects = [];
 
@@ -64,11 +67,11 @@ final class FakeWpdb
         return $this->row;
     }
 
-    public function query(string $query): int
+    public function query(string $query): int|false
     {
         $this->queries[] = $query;
 
-        return 1;
+        return $this->queryReturn;
     }
 
     public function get_var(string $query): mixed

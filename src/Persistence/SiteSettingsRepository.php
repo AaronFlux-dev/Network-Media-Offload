@@ -64,14 +64,14 @@ final class SiteSettingsRepository
         return $result;
     }
 
-    public function saveDedicatedBucket(int $blogId, string $bucketName, ?string $deliveryDomain): void
+    public function saveDedicatedBucket(int $blogId, string $bucketName, ?string $deliveryDomain): bool
     {
         // Backed by the table's real UNIQUE KEY blog_id, so a
         // concurrent second save collides and updates instead of
         // racing a SELECT-then-insert-or-update — same fix as
         // NetworkSettingsRepository::save(), see
         // plan/07-OPEN-QUESTIONS.md #38.
-        $this->upsertOnUniqueKey(Tables::siteSettings(), [
+        return $this->upsertOnUniqueKey(Tables::siteSettings(), [
             'blog_id' => $blogId,
             'dedicated_bucket_name' => $bucketName,
             'dedicated_delivery_domain' => $deliveryDomain,
@@ -84,8 +84,8 @@ final class SiteSettingsRepository
         string $retentionPolicy,
         bool $enabled,
         bool $rewriteEmbeddedUploadUrls
-    ): void {
-        $this->upsertOnUniqueKey(Tables::siteSettings(), [
+    ): bool {
+        return $this->upsertOnUniqueKey(Tables::siteSettings(), [
             'blog_id' => $blogId,
             'retention_policy' => $retentionPolicy,
             'enabled' => $enabled ? 1 : 0,

@@ -22,9 +22,7 @@ final class NetworkSettingsRepository
 
     public function get(): NetworkSettings
     {
-        global $wpdb;
-
-        $row = $wpdb->get_row('SELECT * FROM ' . Tables::networkSettings() . ' LIMIT 1', ARRAY_A);
+        $row = $this->row();
 
         if ($row === null) {
             return new NetworkSettings();
@@ -60,7 +58,13 @@ final class NetworkSettingsRepository
     /**
      * $newAccessKey/$newSecretKey are null when the admin left the
      * (masked) credential field untouched — meaning "keep whatever is
-     * already stored," not "clear it."
+     * already stored," not "clear it." The stored ciphertext is kept
+     * byte for byte rather than decrypted and re-encrypted: if it can't
+     * be decrypted (for example the encryption key option was lost),
+     * re-encrypting what `get()` returned would overwrite the real
+     * credentials with empty ones (plan/07-OPEN-QUESTIONS.md #56, H1).
+     *
+     * Returns false if the database rejected the write.
      */
     public function save(
         string $region,
@@ -74,15 +78,15 @@ final class NetworkSettingsRepository
         string $backupBucketName,
         int $backupRetentionDays,
         ?int $backupScheduledHour
-    ): void {
-        $current = $this->get();
+    ): bool {
+        $row = $this->row();
 
         $data = [
             'singleton' => 1,
             'provider' => 'digitalocean_spaces',
             'region' => $region,
-            'access_key' => Secrets::encrypt($newAccessKey ?? $current->accessKey),
-            'secret_key' => Secrets::encrypt($newSecretKey ?? $current->secretKey),
+            'access_key' => $newAccessKey !== null ? Secrets::encrypt($newAccessKey) : (string) ($row['access_key'] ?? ''),
+            'secret_key' => $newSecretKey !== null ? Secrets::encrypt($newSecretKey) : (string) ($row['secret_key'] ?? ''),
             'bucket_mode' => $bucketMode,
             'shared_bucket_name' => $sharedBucketName,
             'shared_delivery_domain' => $sharedDeliveryDomain,
@@ -101,7 +105,17 @@ final class NetworkSettingsRepository
         // collides on that constraint and updates instead of creating
         // a second row — replacing the previous SELECT-then-insert-
         // or-update race. See plan/07-OPEN-QUESTIONS.md #38.
-        $this->upsertOnUniqueKey(Tables::networkSettings(), $data, $formats);
+        return $this->upsertOnUniqueKey(Tables::networkSettings(), $data, $formats);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function row(): ?array
+    {
+        global $wpdb;
+
+        return $wpdb->get_row('SELECT * FROM ' . Tables::networkSettings() . ' LIMIT 1', ARRAY_A);
     }
 
     private function decryptOrEmpty(string $encrypted): string

@@ -9,6 +9,7 @@ use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Storage\ConnectionTestResult;
 use NetworkMediaOffload\Storage\SpacesClient;
+use NetworkMediaOffload\Storage\SpacesEndpoint;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -132,6 +133,15 @@ final class TestConnectionService
     }
 
     /**
+     * Shared by Test Connection and the settings save, so both reject a
+     * malformed region with the same words.
+     */
+    public static function invalidRegionMessage(): string
+    {
+        return __('The region should be a DigitalOcean region code such as "nyc3" or "sfo3": lowercase letters followed by a number.', 'network-media-offload');
+    }
+
+    /**
      * A backup bucket that is also a live bucket would back nothing up
      * (its own files are excluded as a source) while still holding
      * superseded files back from deletion, so it is never accepted.
@@ -186,6 +196,10 @@ final class TestConnectionService
             return ConnectionTestResult::failure(
                 __('Enter a region first.', 'network-media-offload')
             );
+        }
+
+        if (! SpacesEndpoint::isValidRegion($region)) {
+            return ConnectionTestResult::failure(self::invalidRegionMessage());
         }
 
         if ($bucketMode === 'dedicated') {
