@@ -5,7 +5,7 @@
  * Stop button, self-rescheduling poll). One DOM/AJAX/polling engine
  * reused by every queue-driven bulk action in this plugin instead of
  * copying the popup markup and polling logic per feature — see
- * plan/10-BUCKET-SYNC-COMPARISON.md §2 for why this shape (review
+ * plan/07-OPEN-QUESTIONS.md #33 for why this shape (review
  * before running, not just a confirm() dialog) was worth adopting.
  *
  * Callers only ever supply data and small per-feature bits (candidate

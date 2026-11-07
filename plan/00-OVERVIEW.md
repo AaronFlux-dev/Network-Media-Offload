@@ -72,8 +72,6 @@ For every attachment pushed to the bucket:
   its `CHANGELOG.md` stay accurate throughout development.
 - `09-CODING-STANDARDS.md`: technical identity (namespace, text
   domain, prefixes) and code-level rules.
-- `10-BUCKET-SYNC-COMPARISON.md`: reference only, how a sibling
-  plugin (`media-r2-offload`) handles the same problems; not a plan.
 - `11-AUDIT-2026-09-18.md`: a dated security and bug audit of the
   plugin at version 0.1.4, kept as a record.
 - `12-STAGING-AND-DISASTER-RECOVERY.md`: recovering files from the

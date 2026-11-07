@@ -24,7 +24,7 @@ if (! defined('ABSPATH')) {
  * share one polling/locking implementation instead of three near-copies
  * of it — see plan/09-CODING-STANDARDS.md's "no duplicated logic
  * between the admin UI, AJAX handler, and cron dispatcher" rule, and
- * plan/10-BUCKET-SYNC-COMPARISON.md for the sibling plugin this pattern
+ * plan/07-OPEN-QUESTIONS.md #32 for the sibling plugin this pattern
  * was compared against.
  */
 final class BatchJobRunner

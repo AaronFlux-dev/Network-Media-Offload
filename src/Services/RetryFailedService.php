@@ -18,7 +18,7 @@ if (! defined('ABSPATH')) {
  * plan/07-OPEN-QUESTIONS.md #23. Now goes through the same review
  * table + progress popup as "push existing media," via the shared
  * `BatchJobRunner`, instead of a blind "retry every failed item, then
- * redirect with a count" — plan/10-BUCKET-SYNC-COMPARISON.md §2.
+ * redirect with a count" — plan/07-OPEN-QUESTIONS.md #33.
  */
 final class RetryFailedService
 {

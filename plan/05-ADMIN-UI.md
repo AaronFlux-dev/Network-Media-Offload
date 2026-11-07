@@ -215,9 +215,8 @@ one implementation: a single review-table-then-progress-popup
 component (`assets/admin-bulk-action-popup.js`) and a single
 job-creation/polling engine (`BatchJobRunner`), reused by every bulk
 action in this plugin, including the Media Library ones in §4. See
-`plan/10-BUCKET-SYNC-COMPARISON.md` §2 for why a review step before
-running was added, and `plan/07-OPEN-QUESTIONS.md` #33 for the decision
-to share one component. The popup's resilience to dropped ticks and
+`plan/07-OPEN-QUESTIONS.md` #33 for why a review step comes before
+running and why every bulk action shares one component. The popup's resilience to dropped ticks and
 cache flushes is in `plan/04-UPLOAD-AND-QUEUE-FLOW.md` §1.
 
 ## 4. Media Library integration

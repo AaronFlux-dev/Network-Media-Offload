@@ -327,7 +327,8 @@ where possible and leaving anything it couldn't decrypt untouched.
   where buckets are assigned.
 - **Permanent failures retried like transient ones.**
   `RetryPolicy::nextStatus()` gives up immediately on `not_configured`,
-  `site_disabled`, `no_local_file` and `collision`.
+  `no_local_file` and `collision`. (`site_disabled` was dropped from the
+  list once #24 removed the only check that produced it.)
 - **New sites got no explanation** for why uploads were offloading.
   Added a dismissible `NewSiteNotice` (on `wp_initialize_site`), shown
   only for sites created after it existed and only if offloading is
@@ -357,8 +358,9 @@ Decided directly: state the limitation in the retention confirmation
 dialog (#30) instead.
 
 **32. Audited for the AJAX-poll-vs-cron progress race found in
-`media-r2-offload`** (`10-BUCKET-SYNC-COMPARISON.md` §1), where a cron
-tick and a browser poll overwrote each other's saved progress. Not
+`media-r2-offload`**, a sibling offload plugin reviewed for comparison
+(that review is no longer kept), where a cron tick and a browser poll
+overwrote each other's saved progress. Not
 present here, structurally:
 - `MediaJobRepository::claimBatch()` claims jobs with one atomic
   `UPDATE ... WHERE status = 'pending' ... LIMIT` tagged with a fresh
@@ -375,8 +377,9 @@ The related #24 residual gap (two job rows for the same object) is a
 different, already-accepted issue. No code changes came from this audit.
 
 **33. One shared review-table-then-progress-popup component for every
-bulk action.** Requested after #32, following
-`10-BUCKET-SYNC-COMPARISON.md` §2. Built once and reused:
+bulk action.** Requested after #32, following the same comparison: a
+review step before running, not just a confirm() dialog. Built once and
+reused:
 - `assets/admin-bulk-action-popup.js` (`NMOBulkPopup`): a review table
   (checkbox rows, Start/Cancel) and a progress screen (bar, Stop), with
   `resume()` for reconnecting to a batch already running. Cancelling an
@@ -991,3 +994,107 @@ subsite uses the same timezone.
 *Built (2026-10-30):* Part A with the differences in
 `12-STAGING-AND-DISASTER-RECOVERY.md` A8, including the fixes from its
 independent review and browser test; Part B with the differences in B10.
+
+**56. Findings from the 2026-09-18 audit (`11-AUDIT-2026-09-18.md`) not
+logged before.** `08-WORKING-RULES.md` §5 requires every audit finding
+to be logged here and fixed or deferred with a reason; only H2 and H3
+were. Each finding was checked against the code on 2026-11-06 (version
+0.2.1). No code changed with this entry. "Open" means the problem is
+still in the code and needs a fix or an explicit deferral.
+
+*Already covered elsewhere:*
+- **H2** (`NewAttachmentSubscriber` queued a push with no local file):
+  fixed, see #38. Check at `NewAttachmentSubscriber::handle()`.
+- **H3** (stale-lock reclaim let a late `markFailed()` overwrite a
+  verified success): fixed, see #24. `MediaJobRepository::markDone()`/
+  `markFailed()` match on `lock_token`; `JobDispatcher` re-reads the
+  object after the push.
+- **README WP-CLI / dry-run wording** (doc note): addressed. README now
+  says the `scripts/` repairs are `wp eval-file` tools that dry-run by
+  default.
+
+*High:*
+- **H1. A failed decrypt wipes the stored credentials on the next
+  settings save.** Open. `NetworkSettingsRepository::decryptOrEmpty()`
+  still returns `''` on a failed decrypt, and `save()` re-encrypts
+  `$current->accessKey`/`secretKey` when the field is left blank. If the
+  key option is missing, `Secrets::key()` generates a new key, so every
+  decrypt fails; saving any unrelated setting then stores empty
+  credentials over the real ones. Data loss.
+
+*Medium:*
+- **M1. Push adopts an existing bucket object on size and MD5 alone.**
+  Open. `PushAttachmentService::pushOneFile()` marks a matching object
+  verified without checking its `attachment-id`/`blog-id` metadata, so a
+  new attachment can share a key with a deleted one's still-verified
+  row. The backup path handles shared keys
+  (`BackupFileCopier::archive()` checks `hasOtherLiveRowForKey()`, #54),
+  but `DeleteRemoteFilesService::removeFromLiveBucket()` with no backup
+  bucket does not: its ETag check matches both rows, so a "Retry delete"
+  on the old attachment deletes the new one's live object. Related to
+  #24.
+- **M2. `MediaJobRepository::create()` doesn't check the insert.** Open.
+  A failed insert returns a job with id 0. `NewAttachmentSubscriber` and
+  `AttachmentEditedSubscriber` then call `markQueued()`, so the
+  attachment shows "Queued" forever with no job behind it, and a
+  non-push batch or network audit never reaches "done."
+- **M3. Upsert failures only reach `error_log`.** Open.
+  `RepositoryWrites::upsertOnUniqueKey()` returns `void`, so
+  `NetworkSettingsRepository::save()` and both `SiteSettingsRepository`
+  save methods report success when nothing was written. That includes
+  turning off local-copy removal or "Remove all plugin data."
+- **M4. `findAttachmentIdsForStatusFilter()`'s `not_yet_pushed` branch
+  reads `$wpdb->posts` without `switch_to_blog()`.** Open but not
+  triggered: both callers in `MediaLibraryStatusFilter` pass
+  `get_current_blog_id()`, and `LocalCleanupService` uses a branch that
+  doesn't read posts.
+- **M5. `MediaObjectRepository::findById()` has no blog scoping.** Not
+  an issue today. The only caller fed by request input,
+  `SiteSettingsController::handleRetryDelete()`, checks
+  `blogId === get_current_blog_id()`. The rest pass IDs from the
+  plugin's own job and file rows.
+- **M6. Stopping a batch cancels jobs by media object, not by batch.**
+  Open, and wider than the audit said. `BatchJobRunner::stop()` calls
+  `deletePendingForMediaObjects()`, which deletes every pending job of
+  any type for those objects. Stopping a push batch strands another
+  batch that shares the object (its progress never finishes). Stopping
+  a non-push batch (audit, pull, regenerate, free disk space) also
+  deletes an unrelated pending push job from an edit, leaving the object
+  `queued` with no job, or a `delete_remote_files` job, leaving the
+  bucket files behind with no failure shown. Related to #24.
+- **M7. `region` is not validated before building the endpoint.** Open.
+  `NetworkSettingsController::handleSave()` and `handleTestConnection()`
+  only `sanitize_text_field()` it, and `SpacesEndpoint::forRegion()`
+  concatenates it into the host. Only a super admin can set it.
+
+*Low and informational:*
+- **L1.** Push result notice prints any `network_media_offload_message`
+  from the URL (escaped). Open: `PushAttachmentController::renderResultNotice()`.
+- **L2.** "Push to bucket" nonce isn't bound to the attachment. Open:
+  `PushAttachmentController::buildPushUrl()` and `handle()`.
+- **L3.** Dedicated buckets saved for blog IDs that aren't real sites.
+  Open: `NetworkSettingsController::saveDedicatedBuckets()`.
+- **L4.** `DeliveryUrl::build()` doesn't URL-encode the key. Open.
+  Uploaded names are sanitized, so only imported names are at risk.
+- **L5/L6.** `AttachmentRelativePath::original()` returns metadata
+  `file` with no containment check, and `LocalFileRemover::remove()`
+  has none either. Open. The same unchecked relative paths now also
+  decide where `BucketFileDownloader::download()` writes (pull and
+  regenerate). Not reachable from request input.
+- **L7.** `ObjectKeyGenerator::generate()` doesn't reject `../`. Open;
+  keys are opaque to the bucket.
+- **L8.** `ObjectKeyGenerator::generate()` treats any value other than
+  `'dedicated'` as shared. Open; the controller only ever saves the two
+  real values.
+- **L9.** `head()`-then-`put()` gap in
+  `scripts/repair-moovnation-icon-2-svg.php`. Open, same pattern in
+  `scripts/repair-scaled-original-images.php`. Deferred: one-off manual
+  scripts, not run concurrently.
+- **I1.** `upsertOnUniqueKey()` interpolates column names from array
+  keys. Open; every caller passes literal keys.
+- **I2.** `MediaObjectRepository::bumpRevision()` re-reads after the
+  increment. Not an issue: two concurrent bumps both get the latest
+  revision, and a job for that revision is the right outcome.
+- **I3.** `RequestIds::fromPost()` turns a nested array value into `1`
+  via `absint()`. Open; every caller is capability-checked, so the worst
+  case is attachment ID 1 being added to a selection.

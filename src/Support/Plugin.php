@@ -141,7 +141,7 @@ final class Plugin
      * shared review-table/progress popup used by every bulk action
      * (push existing media, retry all, Media Library bulk push,
      * process queue now) is one script/style loaded once, not copied
-     * per feature — see plan/10-BUCKET-SYNC-COMPARISON.md §2.
+     * per feature — see plan/07-OPEN-QUESTIONS.md #33.
      */
     public static function registerSharedBulkPopupAssets(): void
     {

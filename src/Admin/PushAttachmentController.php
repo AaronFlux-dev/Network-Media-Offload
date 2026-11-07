@@ -26,7 +26,7 @@ if (! defined('ABSPATH')) {
  * + progress popup as "push existing media" and enqueues the
  * selection through the real queue via `BulkPushService`, removing
  * that risk instead of warning about it — see
- * plan/10-BUCKET-SYNC-COMPARISON.md §2.
+ * plan/07-OPEN-QUESTIONS.md #33.
  *
  * The row action is hidden once an attachment is already offloaded
  * (nothing to trigger) or `missing` (Phase 6's audit found nothing on
