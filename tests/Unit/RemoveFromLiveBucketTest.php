@@ -99,6 +99,22 @@ final class RemoveFromLiveBucketTest extends TestCase
         $this->assertSame(['deleted', 'deleted'], array_map(static fn (array $update) => $update['data']['status'], $wpdb->updates));
     }
 
+    public function test_without_backup_a_key_another_verified_row_uses_is_never_deleted(): void
+    {
+        $wpdb = new FakeWpdb();
+        $GLOBALS['wpdb'] = $wpdb;
+        // hasOtherLiveRowForKey(): a newer attachment owns this key now.
+        $wpdb->varResults = [1];
+        $handler = new MockHandler();
+
+        $failures = $this->serviceWith($handler)->removeFromLiveBucket(new NetworkSettings(region: 'nyc3'), [$this->file(1)]);
+
+        $this->assertSame(0, $failures);
+        // No HEAD and no DELETE: the queue of mocked responses is untouched.
+        $this->assertSame(0, $handler->count());
+        $this->assertSame(['deleted'], array_map(static fn (array $update) => $update['data']['status'], $wpdb->updates));
+    }
+
     public function test_without_backup_a_404_only_counts_as_gone_once_the_bucket_is_confirmed(): void
     {
         $wpdb = new FakeWpdb();

@@ -247,12 +247,11 @@ final class MediaJobRepository
     }
 
     /**
-     * Stop only ever removes jobs still `pending` — one that's
-     * already `processing` (a real, rare race with a concurrent cron
-     * tick) is left alone to finish, per
-     * plan/04-UPLOAD-AND-QUEUE-FLOW.md §3 ("finishes that one file
-     * first"). Returns how many rows were actually removed, so the
-     * caller knows how many objects to revert to `local_only`.
+     * Every still-`pending` job for these media objects, of any type —
+     * used when the attachment itself is being deleted
+     * (`DeleteAttachmentSubscriber`). One already `processing` is left
+     * alone to finish. A batch's Stop uses `deletePendingByIds()`
+     * instead. Returns the media object ids whose jobs were removed.
      *
      * @param array<int, int> $mediaObjectIds
      */
@@ -274,6 +273,40 @@ final class MediaJobRepository
         $wpdb->query($wpdb->prepare(
             'DELETE FROM ' . Tables::jobs() . " WHERE status = 'pending' AND media_object_id IN ({$placeholders})",
             ...$mediaObjectIds
+        ));
+
+        return array_map('intval', $cancelled);
+    }
+
+    /**
+     * Stop for one batch: removes only that batch's own jobs that are
+     * still `pending`, by id. Deleting by media object instead would
+     * also cancel other work on the same files (an edit's push, a
+     * `delete_remote_files` job) and other batches' jobs
+     * (plan/07-OPEN-QUESTIONS.md #56, M6). Returns the media object ids
+     * whose jobs were removed.
+     *
+     * @param array<int, int> $jobIds
+     * @return array<int, int>
+     */
+    public function deletePendingByIds(array $jobIds): array
+    {
+        if ($jobIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+
+        $placeholders = implode(',', array_fill(0, count($jobIds), '%d'));
+
+        $cancelled = $wpdb->get_col($wpdb->prepare(
+            'SELECT media_object_id FROM ' . Tables::jobs() . " WHERE status = 'pending' AND id IN ({$placeholders})",
+            ...$jobIds
+        ));
+
+        $wpdb->query($wpdb->prepare(
+            'DELETE FROM ' . Tables::jobs() . " WHERE status = 'pending' AND id IN ({$placeholders})",
+            ...$jobIds
         ));
 
         return array_map('intval', $cancelled);

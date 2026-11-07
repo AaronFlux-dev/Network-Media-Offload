@@ -21,6 +21,14 @@ logged and when.
 - The region must be a DigitalOcean region code such as "nyc3"; any
   other value is refused by the save and by Test Connection.
 - Bucket assignments are no longer saved for site IDs that don't exist.
+- With no backup bucket, retrying a failed bucket delete for a removed
+  attachment could delete the bucket file of a newer attachment that had
+  been uploaded with the same file. That file is now left alone.
+- Stopping a progress popup cancels only that popup's own work. Before,
+  stopping an audit, pull, regenerate or free-disk-space run could also
+  cancel a pending push from an edit or a pending bucket delete for the
+  same files, and stopping one push run could leave another one stuck
+  short of 100%.
 
 ## [0.2.1] - 2026-11-06
 

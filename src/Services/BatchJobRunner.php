@@ -132,7 +132,9 @@ final class BatchJobRunner
     }
 
     /**
-     * Cancels every still-`pending` job from this batch. For a push
+     * Cancels every still-`pending` job from this batch, by the job ids
+     * it saved at start, so other work on the same files is never
+     * cancelled with it (plan/07-OPEN-QUESTIONS.md #56, M6). For a push
      * batch, also reverts those objects to `local_only` — nothing
      * already offloaded, or mid-flight in a job already `processing`,
      * is touched. A non-push batch (e.g. `remove_local_copy`) has no
@@ -150,21 +152,7 @@ final class BatchJobRunner
         }
 
         $jobType = $batch['job_type'] ?? 'push_attachment';
-        $mediaObjectIds = [];
-
-        foreach ($batch['attachment_ids'] as $attachmentId) {
-            $mediaObject = $this->objects->findByAttachment($blogId, $attachmentId);
-
-            if ($mediaObject === null) {
-                continue;
-            }
-
-            if ($jobType !== 'push_attachment' || in_array($mediaObject->status, ['queued', 'pushing'], true)) {
-                $mediaObjectIds[] = $mediaObject->id;
-            }
-        }
-
-        $cancelledMediaObjectIds = $this->jobs->deletePendingForMediaObjects($mediaObjectIds);
+        $cancelledMediaObjectIds = $this->jobs->deletePendingByIds($batch['job_ids'] ?? []);
 
         if ($jobType === 'push_attachment') {
             foreach ($cancelledMediaObjectIds as $cancelledMediaObjectId) {
@@ -206,7 +194,26 @@ final class BatchJobRunner
             }
         }
 
-        return ExistingMediaProgress::compute(count($attachmentIds), $offloaded, $failed);
+        $progress = ExistingMediaProgress::compute(count($attachmentIds), $offloaded, $failed);
+
+        // A job this batch shared with another one can be cancelled by
+        // the other batch's Stop; that file is then neither offloaded nor
+        // failed. Once none of this batch's jobs are waiting or running,
+        // it's finished either way.
+        if (! $progress['done'] && $this->noJobLeft($jobIds)) {
+            $progress['remaining'] = 0;
+            $progress['done'] = true;
+        }
+
+        return $progress;
+    }
+
+    /**
+     * @param array<int, int> $jobIds
+     */
+    private function noJobLeft(array $jobIds): bool
+    {
+        return $jobIds !== [] && $this->jobs->statusCountsForIds($jobIds)['remaining'] === 0;
     }
 
     /**
@@ -228,7 +235,9 @@ final class BatchJobRunner
             'offloaded' => $counts['done'],
             'failed' => $counts['failed'],
             'remaining' => $counts['remaining'],
-            'done' => $total === 0 || ($counts['done'] + $counts['failed']) >= $total,
+            // Also done once nothing is waiting or running: a job shared
+            // with another batch may have been cancelled by its Stop.
+            'done' => $total === 0 || ($counts['done'] + $counts['failed']) >= $total || ($jobIds !== [] && $counts['remaining'] === 0),
         ];
     }
 }

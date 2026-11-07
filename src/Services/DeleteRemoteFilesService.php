@@ -133,6 +133,18 @@ final class DeleteRemoteFilesService
             $bucketFound = null;
 
             foreach ($filesInBucket as $file) {
+                // Another verified row at the same key means the object
+                // is now that attachment's file (a later push of the same
+                // file adopts it). Its ETag matches this row too, so the
+                // check below can't tell them apart: retire this row and
+                // leave the object alone, as BackupFileCopier::archive()
+                // does. See plan/07-OPEN-QUESTIONS.md #56 (M1).
+                if ($this->objectFiles->hasOtherLiveRowForKey($bucketName, $file->objectKey, $file->id)) {
+                    $this->objectFiles->markDeleted($file->id);
+
+                    continue;
+                }
+
                 try {
                     // Only this row's own file is deleted (Safety Rule
                     // 12). Gone already, or replaced by a different file

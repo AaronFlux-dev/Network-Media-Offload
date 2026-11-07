@@ -38,6 +38,9 @@ final class FakeWpdb
     /** @var array<int, mixed> queued answers for get_var(), oldest first; 0 once empty */
     public array $varResults = [];
 
+    /** @var array<int, array<int, array<string, mixed>>> queued answers for get_results(), oldest first; [] once empty */
+    public array $resultsQueue = [];
+
     /** @var array<int, mixed> */
     public array $prepareArgs = [];
 
@@ -85,6 +88,16 @@ final class FakeWpdb
      * @return array<int, array<string, mixed>>
      */
     public function get_results(string $query, mixed $output = null): array
+    {
+        $this->selects[] = $query;
+
+        return $this->resultsQueue === [] ? [] : array_shift($this->resultsQueue);
+    }
+
+    /**
+     * @return array<int, mixed>
+     */
+    public function get_col(string $query): array
     {
         $this->selects[] = $query;
 
