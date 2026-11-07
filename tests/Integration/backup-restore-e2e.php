@@ -40,6 +40,7 @@ use NetworkMediaOffload\Storage\SpacesClient;
 use NetworkMediaOffload\Storage\SpacesEndpoint;
 use NetworkMediaOffload\Support\InstallFingerprint;
 use NetworkMediaOffload\Support\ObjectKeyGenerator;
+use NetworkMediaOffload\Support\RunState;
 
 if (! defined('WP_CLI') || ! WP_CLI) {
     fwrite(STDERR, "Run this through WP-CLI: wp eval-file .../tests/Integration/backup-restore-e2e.php source=<bucket> backup=<bucket>\n");
@@ -354,13 +355,13 @@ try {
     $check($free !== null && $free['busy'] === false && $runs->find($locked->id)->isRunning() === false, 'lock: once released, the run continues and finishes');
 
     // Sweep and restore refuse to start over each other.
-    set_site_transient('network_media_offload_backup_restore', [
+    RunState::set('network_media_offload_backup_restore', [
         'bucket' => $sourceBucket, 'restore_point' => '2026-01-01 00:00:00', 'total' => 1, 'removed' => 0,
         'restored' => 0, 'failed' => 0, 'remove_cursor' => 0, 'restore_cursor' => 0,
     ], 60);
     $check(is_string($sweep->start('during restore', null)), 'a backup will not start while a restore is running');
     $check(is_string($restore->start($sourceBucket, $run1['run_id'])), 'a second restore will not start over a running one');
-    delete_site_transient('network_media_offload_backup_restore');
+    RunState::delete('network_media_offload_backup_restore');
 
     // Turning backup off closes a run that was still open.
     $open = $runs->start('manual', 'left open', null, $backupBucket);
@@ -623,8 +624,8 @@ try {
         }
     }
 
-    delete_site_transient('network_media_offload_backup_restore');
-    delete_site_transient('network_media_offload_network_audit');
+    RunState::delete('network_media_offload_backup_restore');
+    RunState::delete('network_media_offload_network_audit');
 
     if ($realHistoryReset === null) {
         delete_site_option('network_media_offload_backup_history_reset_at');
@@ -633,7 +634,7 @@ try {
     }
 
     foreach ($wpdb->get_col("SELECT id FROM {$wpdb->base_prefix}network_media_backup_runs") ?: [] as $runId) {
-        delete_site_transient('network_media_offload_backup_cursor_' . $runId);
+        RunState::delete('network_media_offload_backup_cursor_' . $runId);
     }
 
     foreach (['bucket_state', 'backup_runs', 'jobs', 'object_files', 'objects', 'site_settings', 'network_settings'] as $table) {

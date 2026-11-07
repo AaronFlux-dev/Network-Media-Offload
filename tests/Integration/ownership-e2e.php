@@ -33,6 +33,7 @@ use NetworkMediaOffload\Storage\SpacesClient;
 use NetworkMediaOffload\Storage\SpacesEndpoint;
 use NetworkMediaOffload\Support\InstallFingerprint;
 use NetworkMediaOffload\Support\NamedLock;
+use NetworkMediaOffload\Support\RunState;
 
 if (! defined('WP_CLI') || ! WP_CLI) {
     fwrite(STDERR, "Run this through WP-CLI.\n");
@@ -311,7 +312,7 @@ try {
     $check((new \NetworkMediaOffload\Persistence\BucketStateRepository())->get($sourceBucket)->markerLostAt !== null, 'marker and latest file both gone: flagged, so the screen asks for the audit');
     (new NetworkAuditService())->start($sourceBucket);
     $check((new \NetworkMediaOffload\Persistence\BucketStateRepository())->get($sourceBucket)->markerLostAt === null, 'starting that audit clears the flag');
-    delete_site_transient('network_media_offload_network_audit');
+    RunState::delete('network_media_offload_network_audit');
     $wpdb->query('DELETE FROM ' . Tables::jobs());
 
     WP_CLI::log('10. A bucket that can\'t be reached: no writes, and the work fails as before (E8)');
@@ -339,7 +340,7 @@ try {
 } finally {
     WP_CLI::log('Cleaning up…');
     remove_filter('network_media_offload_install_fingerprint', $fingerprintFilter);
-    delete_site_transient('network_media_offload_network_audit');
+    RunState::delete('network_media_offload_network_audit');
 
     foreach ([$sourceBucket, $backupBucket] as $bucket) {
         foreach ($sdk->getPaginator('ListObjectsV2', ['Bucket' => $bucket]) as $page) {

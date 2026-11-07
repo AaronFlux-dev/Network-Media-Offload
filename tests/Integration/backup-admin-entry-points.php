@@ -22,6 +22,7 @@ use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Persistence\Tables;
 use NetworkMediaOffload\Storage\SpacesEndpoint;
+use NetworkMediaOffload\Support\RunState;
 
 if (! defined('WP_CLI') || ! WP_CLI) {
     fwrite(STDERR, "Run this through WP-CLI.\n");
@@ -440,13 +441,13 @@ try {
 
     foreach ($wpdb->get_col('SELECT id FROM ' . Tables::backupRuns()) as $runId) {
         if (! in_array($runId, $runIdsBefore, true)) {
-            delete_site_transient('network_media_offload_backup_cursor_' . $runId);
+            RunState::delete('network_media_offload_backup_cursor_' . $runId);
             $wpdb->delete(Tables::backupRuns(), ['id' => (int) $runId]);
         }
     }
 
-    delete_site_transient('network_media_offload_backup_restore');
-    delete_site_transient('network_media_offload_network_audit');
+    RunState::delete('network_media_offload_backup_restore');
+    RunState::delete('network_media_offload_network_audit');
 
     if ($historyResetSnapshot === null) {
         delete_site_option('network_media_offload_backup_history_reset_at');
