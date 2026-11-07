@@ -6,59 +6,26 @@ bucket or share one bucket with the rest of the network.
 
 ## Status
 
-All five phases of [`plan/06-ROADMAP.md`](plan/06-ROADMAP.md) are
-built: the network admin can connect the plugin to a DigitalOcean
-Spaces account; Media Library attachments can be pushed manually (one
-at a time, or several via Bulk Actions), automatically (every new
-upload is queued and pushed in the background, no action needed), or
-as a whole site's backlog at once from a per-site screen with a
-resumable, stoppable progress popup; files are verified and, depending
-on retention, have their local copies safely removed while still
-displaying correctly. Offload status — including `Queued`/`Pushing…`
-while a background push is in progress — is visible in the list view,
-the Grid view popup, and the single attachment edit screen. Phase 5
-exercised both bucket modes across multiple real sites and buckets and
-worked through the full failure-path list against a real DigitalOcean
-Spaces account, finding and fixing several real bugs along the way
-(see [`plan/07-OPEN-QUESTIONS.md`](plan/07-OPEN-QUESTIONS.md) #24–#27).
-A follow-up blind code audit (run without any plan document, code
-only, specifically to catch what a spec-anchored review wouldn't)
-found 21 real gaps across functionality, usability, and real-world
-coverage; all but one (the direct-file-reader limitation — genuinely
-documented rather than fixed, see `plan/07-OPEN-QUESTIONS.md` #31) were
-fixed and verified live, including switching credential encryption
-from sodium to OpenSSL with a one-time migration for anything already
-stored (#28–#30). A later review of a much larger sibling plugin
-(`plan/10-BUCKET-SYNC-COMPARISON.md`) confirmed this plugin's
-cron/AJAX queue design is already safe against a real race that
-plugin hit in production (#32), and led to every bulk action —
-push existing media, retry all, the Media Library bulk push, and
-process queue now — sharing one review-table-then-progress-popup
-component instead of four different confirm-and-go patterns (#33).
-Every push now also stamps the bucket object with the attachment/site
-it came from, and records a durable marker on the WordPress attachment
-pointing back at the bucket, independent of this plugin's own tables
-(#34). Retention used to only ever act at push time, leaving already-
-offloaded files with no way to retroactively free local disk space
-after a policy switch — a "Free local disk space" button, a matching
-Bulk Actions entry, and a tracked "does it still have a local copy"
-fact behind both now close that gap (#36). A sixth phase closes a
-different gap: nothing previously detected a file deleted outside the
-plugin entirely, directly from the bucket or directly off the server.
-**Audit this site**, **Pull media back to server**, and **Regenerate
-missing derivatives** (all on the per-site screen) now check for and
-repair that drift on demand, and deleting a WordPress attachment with
-"also delete from the bucket" turned on now retries through the real
-queue instead of a single synchronous attempt. A seventh phase adds
-**backup and point-in-time restore** for the bucket itself, so a
-file whose local copy was removed is never down to one copy anywhere.
-An eighth phase makes sure **only the live install changes the
-buckets**: a staging site, a local copy, or an older database restored
-over live can never delete or overwrite live files (see "Live, staging
-and restored databases" below).
-The rest of the plan
-lives in [`plan/`](plan/00-OVERVIEW.md); this file only describes what
-actually works right now.
+Version 0.2.1. Phases 1 to 8 of
+[`plan/06-ROADMAP.md`](plan/06-ROADMAP.md) are built. In short:
+
+- Media Library files are pushed to the bucket manually (one at a time
+  or as a selection), automatically (every new upload, in the
+  background), or as a whole site's backlog from a per-site screen.
+  Every file is verified in the bucket before it is trusted.
+- Depending on each site's retention setting, local copies are removed
+  once verified, and media keeps displaying from the bucket.
+- Offload status is shown throughout the Media Library.
+- Per-site tools find and repair files deleted outside the plugin
+  (from the bucket or from the server).
+- An optional backup bucket keeps a copy of every file, with
+  point-in-time restore of a bucket.
+- Only the live install changes the buckets: a staging site, a local
+  copy, or an older database restored over live never deletes or
+  overwrites live files.
+
+The technical plan lives in [`plan/`](plan/00-OVERVIEW.md); this file
+only describes what works right now.
 
 ## Requirements
 
@@ -101,16 +68,14 @@ them.
 
 Once connected, open any site's **Media Library** (list view) and use
 the **Push to bucket** row action on a single attachment, or select
-several and choose **Push to bucket** from the Bulk Actions dropdown.
-The row action pushes immediately; the Bulk Actions entry opens a
-review table listing exactly what was selected (already-offloaded
-attachments are excluded automatically, with a note if any were) —
-uncheck anything you want to skip, then **Start** enqueues the rest
-through the real background queue with a live progress popup, the
-same mechanism "push existing media" uses below. This replaced an
-earlier version that pushed a whole selection synchronously in one
-request and only warned above 20 files — see
-[`plan/07-OPEN-QUESTIONS.md`](plan/07-OPEN-QUESTIONS.md) #18/#33.
+several and choose **Push to bucket** from the Bulk Actions dropdown
+(the Grid view's **Bulk Select** toolbar has the same button).
+The row action pushes immediately. The bulk action opens a review
+table listing exactly what was selected (already-offloaded attachments
+are excluded automatically, with a note if any were). Uncheck anything
+you want to skip, then **Start** enqueues the rest through the
+background queue with a live progress popup, the same mechanism "push
+existing media" uses below.
 Either way, pushing uploads the current attachment file, every
 derivative size, and WordPress's retained unscaled original for scaled
 images, verifies each one actually landed in the bucket correctly, and
@@ -128,14 +93,11 @@ A plain-language offload status, shown as a colored pill (Not yet
 pushed / Queued / Pushing… / Offloaded / **Offloaded, local copy
 intact** / Failed: *reason* / Missing), is shown in the list view's own
 column, and in the Grid view attachment details popup and the single
-attachment edit screen — those last two also have their own **Push to
-bucket** button (hidden once an attachment is already offloaded, or
-"Missing" with nothing left anywhere to push — see
-[`plan/07-OPEN-QUESTIONS.md`](plan/07-OPEN-QUESTIONS.md) #20 and #47),
-and are the only place that status is ever re-checked live against the
-actual file on disk before being shown (see "Freeing local disk space"
-below) — the list view and the filter always trust the last known
-value, for speed. Grid view cards show a small colored status dot in
+attachment edit screen. Those last two also have their own **Push to
+bucket** button (hidden once an attachment is Offloaded or Missing),
+and are the only places that status is re-checked live against the
+actual file on disk before being shown. The list view and the filter
+trust the last known value, for speed. Grid view cards show a small colored status dot in
 the top-right corner for at-a-glance scanning. Both the list view and
 the Grid view also have a
 **Filter by offload status** dropdown (Not yet pushed / Queued /
@@ -144,27 +106,26 @@ Missing), next to WordPress's own mime-type and date filters.
 
 ### Automatic push on new upload
 
-Every new attachment on a connected site is queued automatically and
-pushed in the
-background — no manual step needed. A network-wide cron dispatcher
-checks the queue roughly every 5 minutes (checked from whichever
-site's own WordPress cron happens to fire, since the queue itself is
-shared across the whole network, not per-site). Because WordPress's
-own cron only runs on real site visits, a low-traffic site can see
-this lag — pointing a real server-level crontab at any one site's
-`wp-cron.php` keeps it running reliably regardless of traffic. If
-jobs sit un-pushed for more than 30 minutes, a network admin sees a
-plain-language notice about this in wp-admin, pointing at that fix —
-see [`plan/07-OPEN-QUESTIONS.md`](plan/07-OPEN-QUESTIONS.md) #22.
+Every new attachment on a connected site (automatic offloading on) is
+queued and pushed in the background, with no manual step. A
+network-wide cron dispatcher checks the queue every 5 minutes, from
+whichever site's WordPress cron happens to fire, since the queue is
+shared across the whole network. Because WordPress's own cron only
+runs on real site visits, a low-traffic network can see this lag.
+Pointing a real server-level crontab at any one site's `wp-cron.php`
+keeps it running regardless of traffic. If jobs sit un-pushed for more
+than 30 minutes, a network admin sees a plain-language notice about
+this in wp-admin, pointing at that fix.
+
 Retries are instant (no waiting between attempts) up to 3 tries by
 default, after which the attachment shows `Failed: <reason>` and stays
-that way until it's retried (see below). The attempt limit and how
-many jobs are processed per check are adjustable via filters
-(`network_media_offload_max_attempts`, `network_media_offload_batch_size`
-— see [`plan/07-OPEN-QUESTIONS.md`](plan/07-OPEN-QUESTIONS.md) #21) —
-there's no field on the per-site screen for these two specifically,
-since they're network-wide tuning knobs, not something that varies
-per site.
+that way until it's retried (see below). A failure that can never
+succeed (no bucket configured, no local file, a different file already
+in the bucket) gives up at once. The attempt limit and how many jobs
+are processed per check are network-wide filters, with no screen
+setting: `network_media_offload_max_attempts` (default 3) and
+`network_media_offload_batch_size` (default 5). The 30-minute notice
+threshold is `network_media_offload_stale_queue_minutes`.
 
 A network admin can also click **Process queue now** on the network
 settings screen to open a progress popup that keeps running the queue
@@ -188,9 +149,10 @@ wp-admin, a dismissible notice explains this.
 ### Per-site screen
 
 Connected sites get a **Network Media Offload** item under their own
-**Media** menu, showing which bucket they're using (set by the network admin),
-a status summary (Local only / Queued / Pushing / Offloaded / Failed),
-and two settings the site's own admin controls:
+**Media** menu, showing which bucket and delivery domain they're using
+(set by the network admin), a status summary (Local only / Queued /
+Pushing / Offloaded / Failed / Missing), and three settings the site's
+own admin controls:
 
 - **Retention** — keep local files as a backup, or remove them once
   confirmed safe in the bucket. Switching to "remove" shows a
@@ -217,11 +179,11 @@ and two settings the site's own admin controls:
   this setting: if the local file is gone, WordPress's own 404 for that
   URL redirects to the verified bucket copy instead. On an Apache
   Multisite install this needs one `.htaccess` line to actually fire —
-  see Requirements below and `.htaccess-example` in the plugin root.
+  see Requirements above and `.htaccess-example` in the plugin root.
 
 **Push existing media to bucket** pushes everything on the site not
-yet offloaded, through the same job queue Phase 3 built — not a
-separate mechanism. It shows the real file count and size first
+yet offloaded (Missing attachments are skipped), through the same
+background queue as automatic pushes. It shows the real file count and size first
 (cached for a few minutes on a large library, with a **Recalculate**
 link to force a fresh count); clicking it opens a review table of
 every un-offloaded file (uncheck anything to skip it this run), then
@@ -246,7 +208,8 @@ retroactively, both never touching the bucket copy either way:
   (with how much space each uses), uncheck anything to keep it for
   now, then remove the rest.
 - **Remove local copy from server**, a Media Library Bulk Actions
-  entry — the same review table, but scoped to whatever's selected;
+  entry (also in the Grid view's Bulk Select toolbar) — the same review
+  table, but scoped to whatever's selected;
   anything in the selection that isn't offloaded yet or already has no
   local copy is excluded automatically.
 
@@ -279,8 +242,9 @@ nothing left anywhere) gets its own button afterward instead.
   If the bucket now holds a
   *different* file where this one should be, the audit never
   overwrites it (it may belong to another attachment, for example after
-  a database restore); it is listed as Missing with a **Restore from
-  backup** button that replaces it only after you confirm. If the
+  a database restore); it is listed as Missing, with a **Restore from
+  backup** button (when a backup bucket is set) that replaces it only
+  after you confirm. If the
   bucket itself can't be reached (wrong name, deleted, or a connection
   problem), the audit changes nothing and tries again later.
 - **Pull media back to server** — the reverse of "Push existing

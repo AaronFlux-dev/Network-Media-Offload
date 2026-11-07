@@ -313,7 +313,7 @@ final class Schema
      * every request before this version — so this is never a
      * regression for them, only a one-time snapshot of the same
      * assumption. Anything pushed from now on gets the real value
-     * pinned at push time instead. See plan/07-OPEN-QUESTIONS.md #26.
+     * pinned at push time instead. See plan/07-OPEN-QUESTIONS.md #24.
      */
     private static function backfillBucketNamesForExistingFiles(): void
     {

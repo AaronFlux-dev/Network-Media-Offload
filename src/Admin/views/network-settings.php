@@ -1,6 +1,6 @@
 <?php
 /**
- * Network Admin -> Settings -> Network Media Offload.
+ * Network Admin -> Network Media Offload.
  *
  * @var \NetworkMediaOffload\Persistence\NetworkSettings $settings
  * @var array<int, \NetworkMediaOffload\Persistence\SiteSettings> $siteSettings

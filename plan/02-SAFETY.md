@@ -66,13 +66,10 @@ it is.
     job whose failure is treated as permanent (no retry), confirm the
     job can actually succeed (e.g. a local file still exists to push)
     rather than discovering it can't only after the job has already
-    flipped a healthy record to a failure state. Found by a full-
-    codebase audit: `AttachmentEditedSubscriber` re-queued a push job
-    on every `wp_update_attachment_metadata` call regardless of
-    whether the file actually changed, which — for an attachment
-    whose local copy had already been removed by retention — turned a
-    correct `offloaded` status into a permanent, unrecoverable
-    `Failed` with no bucket-side problem at all. See
+    flipped a healthy record to a failure state. Example: a push job
+    re-queued on every `wp_update_attachment_metadata` call, for an
+    attachment whose local copy retention had already removed, turned
+    a correct `offloaded` status into a permanent `failed`. See
     `07-OPEN-QUESTIONS.md` #38.
 
 12. **Check the object, not just the record, before deleting or

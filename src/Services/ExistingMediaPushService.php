@@ -16,7 +16,7 @@ if (! defined('ABSPATH')) {
  * plan/04-UPLOAD-AND-QUEUE-FLOW.md §3. No Operation/OperationTarget
  * table (plan/01-ARCHITECTURE-AND-DATA.md §4 rules that out as
  * overkill for one bulk action) — the confirmed attachment-ID list
- * for an in-progress run lives in a transient, just long enough for
+ * for an in-progress run lives in RunState, just long enough for
  * Stop and a reopened screen to know which jobs belong to *this* push
  * rather than the whole network queue. See
  * plan/07-OPEN-QUESTIONS.md #23. The actual job-creation/polling

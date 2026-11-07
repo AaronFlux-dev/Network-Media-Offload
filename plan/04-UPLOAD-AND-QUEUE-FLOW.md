@@ -11,55 +11,87 @@ it pulls the next batch of pending jobs across the *entire* network
 and, for each job, switches into that job's site context to run it.
 This solves the real multisite problem where a low-traffic site might
 almost never get its own cron triggered: as long as *any* site on the
-network gets visited, the whole network's queue moves forward. Worth
-telling the user in the UI: pointing a real server cron at
-`wp-cron.php` on any one site (even the main site) keeps offloading
-running reliably even if some sites get little traffic.
+network gets visited, the whole network's queue moves forward. When
+jobs wait too long anyway, the queue health notice
+(`05-ADMIN-UI.md` §6) tells the admin to set up a real server cron.
 
-**AJAX batch loop**, used for the "push existing media" button (see
-below) — doesn't wait for cron ticks, processes immediately while the
-admin is watching the progress popup. This is the faster, interactive
-path.
+**Server cron on a live install.** The plugin itself never needs
+WP-CLI, but the host's server cron can use it. Any host works the same
+way: set `DISABLE_WP_CRON` so visits stop triggering cron, then have
+the server run each site's due events on a schedule (for example
+`wp cron event run --due-now --url=<site>` for every URL from
+`wp site list`). Every 5 minutes matches `CRON_SCHEDULE`. Prefer the
+host's own built-in tool over a hand-written job when there is one.
 
-The two aren't separate systems — they both work off the same
-`network_media_jobs` queue and both call the exact same
-`PushAttachmentService::push()`. The AJAX loop just claims and
-processes jobs faster than waiting for the next cron tick. If nothing
-is actively driving the queue via AJAX (the progress popup isn't
-open), the cron dispatcher keeps working through whatever's still
-`pending` — see §3 for what that means for the bulk-push flow
-specifically.
+On gonsd.com (Cloudways app `rqtdtedqkj`), as of 2026-11-06, this is
+Cloudways' **Cron Optimizer** (Application Settings > WordPress):
+
+- It runs every 5 minutes and works through every subsite in turn.
+- It added `define( 'DISABLE_WP_CRON', true );` to `wp-config.php`.
+- Its log is `/home/master/applications/rqtdtedqkj/logs/wp-cron.log`.
+- It adds nothing to the app's Cron Job Management list, which holds
+  only the PATH and `WP_CLI_PHP` lines Cloudways puts there.
+- An earlier hand-written job (`private_html/wp-cron.sh`) was removed
+  when the optimizer was turned on, so events don't run twice. Don't
+  add one back.
+
+To check it: read that log, or run
+`wp cron event list --url=<site> --fields=hook,next_run_gmt` per site
+and look for anything due more than one cycle ago. With `WP_DEBUG` on,
+the log also fills with an unrelated MCP Adapter deprecation notice on
+every run.
+
+**AJAX batch loop**, used by the progress popup (for example "push
+existing media", §3). It doesn't wait for cron ticks: each tick
+processes a batch immediately while the admin watches. This is the
+faster, interactive path.
+
+The two aren't separate systems. Both work off the same
+`network_media_jobs` queue: each tick of a queue-backed popup
+(`BatchJobRunner`, `QueueDrainService`, `NetworkAuditService`) runs the
+same `JobDispatcher::dispatch()` the cron hook runs. If no popup is
+open, the cron dispatcher keeps working through whatever's still
+`pending`. (The backup and restore popups tick their own sweep instead,
+§8.) If a tick request gets no answer (a dropped connection or a proxy
+error page), the popup retries it up to 5 times with a growing delay
+before showing an error; every tick is safe to repeat. A popup run's
+progress is kept in `RunState` (a network option with its own expiry,
+not a transient), so an object-cache flush doesn't lose it.
 
 ## 2. New upload (automatic path)
 
-This path only creates jobs for connected sites: shared mode requires a
-shared bucket, and dedicated mode requires the current site to have a
-dedicated bucket assigned in Network Settings. An unconfigured
-dedicated-bucket site no-ops at the hook boundary instead of creating a
-job that can only fail later.
-
 ```text
-File uploaded through WordPress on Site X
+File uploaded through WordPress on Site X ('add_attachment' fires)
         ↓
-WordPress finishes generating attachment metadata (original + derivatives)
+Plugin creates a Media Object row (status local_only)
         ↓
-Plugin creates a Media Object row + Object File rows (one per file)
+Job only if: automatic offloading is on for this site, credentials are
+set, the site is connected (shared bucket set, or in dedicated mode a
+bucket assigned to this site), and the file is already on disk.
+Otherwise it stays "Not yet pushed".
         ↓
-Plugin creates one 'push_attachment' job, status = pending
-        ↓
-Media Library shows this attachment as "Queued"
+Plugin creates one 'push_attachment' job (pending), object → "Queued"
         ↓
 (next cron tick, could be seconds to a few minutes later)
         ↓
-Job claimed → files uploaded to bucket → each file verified
+Job claimed → Object File rows written (one per file) → files uploaded
+to the bucket → each file verified
         ↓
 All verified → Media Object marked "Offloaded"
         ↓
 Retention policy checked for this site
         ↓
-If "remove after verified": local files deleted, state → done
-If "keep local files": local files stay, state → done
+"Keep local files": local files stay
+"Remove after verified", no backup bucket: local files deleted now
+"Remove after verified", backup bucket set: local files stay until
+the backup sweep has mirrored every file, then the sweep queues a
+'remove_local_copy' job (§8)
 ```
+
+The on-disk check matters because `add_attachment` can fire before the
+file lands (importers, remote-URL imports), and a job with no local
+file fails permanently. Metadata written later in the same upload
+request is not treated as an edit (§5).
 
 This is intentionally not synchronous — the person uploading the file
 doesn't wait for the bucket push. They see the file "Queued" in the
@@ -79,22 +111,21 @@ popup. Closing the popup just stops *watching* — it doesn't pause or
 cancel the work.
 
 ```text
+Screen shows "N file(s) (X MB) have not been pushed yet" (cached for a
+few minutes; a Recalculate link refreshes it)
+        ↓
 Site admin clicks "Push existing media to bucket"
         ↓
-Confirmation dialog:
-  "This will push N files (X GB) to your bucket. Files already
-   offloaded are skipped. If your retention policy is 'remove after
-   verified,' local copies will be deleted once each file is
-   confirmed safe in the bucket. Once started, this keeps running in
-   the background even if you close this window — press Stop to
-   actually cancel it."
+Popup opens a review table: every un-offloaded attachment, pre-checked,
+with file type and size. Its intro says the push keeps running in the
+background if the window is closed, and that Stop is what cancels it.
         ↓
-Admin confirms
+Admin unchecks anything to skip, clicks Start
         ↓
-Plugin creates a 'push_attachment' job for every un-offloaded
-attachment on this site
+Plugin creates a 'push_attachment' job for each checked attachment
+that is still un-offloaded
         ↓
-Popup opens and drives an AJAX loop: process a small batch → update
+Popup drives an AJAX loop: process a small batch → update
 progress bar → repeat
 ```
 
@@ -118,7 +149,8 @@ overlapping batch.
 
 **Pressing Stop** is the only thing that actually halts remaining
 work: any jobs from this batch still `pending` are cancelled and
-removed from the queue. A file that's mid-upload when Stop is pressed
+removed from the queue, and those attachments go back to "Not yet
+pushed". A file that's mid-upload when Stop is pressed
 finishes that one file first (its result is recorded normally,
 success or failure) rather than being aborted partway through — this
 keeps the "retries never corrupt state" rule intact. Nothing already
@@ -131,7 +163,8 @@ A file that fails to upload or fails verification:
 - Is marked `failed` with a plain-language reason (not a raw
   exception string).
 - Does **not** trigger local deletion under any retention policy.
-- Shows up in a "Needs attention" list with a **Retry** button.
+- Shows up in the per-site "Needs attention" list with a **Retry**
+  link, plus **Retry all** (`05-ADMIN-UI.md` §3).
 - Retrying re-runs the same `PushAttachmentService::push()` — because
   it's idempotent (safety rule #6), retrying a job that partially
   succeeded doesn't re-upload files that already verified, and doesn't
@@ -139,23 +172,24 @@ A file that fails to upload or fails verification:
 
 ## 5. Changed/replaced attachments
 
-If an attachment already offloaded gets replaced (new file uploaded to
-the same attachment ID, or derivatives regenerated by a thumbnail
-plugin):
+If a tracked attachment's metadata is rewritten after its upload
+request (`wp_update_attachment_metadata`, for example an image edit or
+derivatives regenerated by a thumbnail plugin) and its files are on
+disk (`AttachmentEditedSubscriber`):
 
 ```text
 Revision number increments
         ↓
-New Object File rows created for the new revision
+Automatic offloading on and site connected?
+  YES → new 'push_attachment' job for the new revision, object → "Queued"
+  NO  → object reset to "Not yet pushed"
         ↓
-New job created for the new revision
+Job runs: Object File rows for the new revision, upload + verify
         ↓
-Upload + verify the new files
-        ↓
-Only after the new files verify: old revision's files marked obsolete
-        ↓
-(if retention allows) old local files removed, old remote files
-optionally cleaned up later — never before the replacement is verified
+Only after the new files verify: the old revision's verified bucket
+files are removed from the live bucket (or, with a backup bucket set,
+marked 'obsolete' for the next backup sweep, §8). A key the new
+revision also uses is never removed.
 ```
 
 A job created for an old revision that's since changed is skipped, not
@@ -171,41 +205,34 @@ is off.
 from the Media Library as normal. Its bucket files are left in place,
 untouched. The `network_media_objects` / `network_media_object_files`
 rows for it are kept, marked `deleted_locally`, so the plugin still
-knows those bucket files exist and belong to something — this plan
-doesn't include a cleanup/reconciliation tool to find and remove
-orphaned files later, so know that turning this off means orphaned
-files can accumulate in the bucket over time with no built-in way to
-clear them in v1.
+knows those bucket files exist and belong to something. There is no
+tool to find and remove such orphaned files later, so with this off
+they accumulate in the bucket.
 
-**Setting on:** deleting a WordPress attachment enqueues a
-`delete_remote_files` job for every verified file across every
-revision, then lets WordPress's own deletion continue immediately —
-not a synchronous bucket call inside the `delete_attachment` hook.
-Revised from the original "same request, no separate queued job"
-design (Phase 2) once Phase 6 needed this to actually retry: the
-original synchronous call had no way to retry a failed delete beyond
-whatever `recordRemoteDeleteFailure()` could record on a
-`network_media_objects` row that, after deletion, no screen ever read
-again. Routing it through the real queue instead gives it the same
-attempt-limited retry (`RetryPolicy`, `JobDispatcher`) every other job
-type already has, for free. The job needs no local file and no
-WordPress post to still exist — it only acts on object keys already
-stored in `network_media_object_files` — so it runs correctly whether
-it's claimed a second later or after the post (and its postmeta) are
-long gone. If every attempt fails, the failure is recorded on the
-`network_media_objects` row (now `deleted_locally`) and surfaced in the
-per-site "Needs attention" section (`05-ADMIN-UI.md` §3) with its own
-**Retry delete** action, alongside ordinary failed pushes — see
+Either way, any of the attachment's still-`pending` jobs are cancelled
+first.
+
+**Setting on:** deleting a WordPress attachment enqueues one
+`delete_remote_files` job covering every verified file across every
+revision, then lets WordPress's own deletion continue immediately. It
+is a queued job rather than a bucket call inside the
+`delete_attachment` hook so a failed delete gets the same
+attempt-limited retry (`RetryPolicy`, `JobDispatcher`) as every other
+job. The job needs no local file and no WordPress post, only the
+object keys stored in `network_media_object_files`. If every attempt
+fails, the failure is recorded on the `network_media_objects` row (now
+`deleted_locally`) and shown in the per-site "Needs attention" section
+(`05-ADMIN-UI.md` §3) with a **Retry delete** action. See
 `07-OPEN-QUESTIONS.md` #46.
 
 With a Phase 7 backup bucket configured, that job doesn't delete
 anything itself: it marks the files `obsolete`, and the next backup
 sweep archives them before removing them from the live bucket (§8).
 
-Turning this setting on shows a one-time confirmation explaining
-exactly what it means: "From now on, deleting a media file in
-WordPress will also permanently delete it from the bucket on every
-site in this network. This cannot be undone once a file is deleted."
+Turning this setting on shows a one-time confirmation: "From now on,
+deleting a media file in WordPress will also permanently delete it
+from the bucket on every site in this network. This cannot be undone
+once a file is deleted. Continue?"
 
 ## 7. Reconciliation and recovery (Phase 6)
 
@@ -217,39 +244,48 @@ full reasoning.
 
 ### Audit this site
 
-Phase 6 built this to check each attachment's **main file only**
-(#47). Since Phase 7 completion it checks every current file (original
-and derivatives) by ETag. It also re-checks attachments already
-`missing`, and copies a file lost from the bucket back from the backup
-bucket. It confirms the bucket exists before trusting any 404, and
-never overwrites a different file. The table below is the Phase 6
-behavior, still what happens with no backup bucket configured. The
-current outcome rules are in `12-STAGING-AND-DISASTER-RECOVERY.md`
-A2/A8. **Audit all sites using this bucket** (network screen) queues
-the same job for every site with files in one bucket.
+Checks every current-revision file (original and derivatives) of each
+`offloaded` or `missing` attachment against the bucket by ETag, and
+against local disk (`AttachmentAuditor`). It confirms the bucket
+exists before trusting any 404; if a bucket can't be read, nothing
+changes and the job retries. Per file:
 
 ```text
-For each offloaded attachment on this site:
-  Local file exists?  Bucket object exists?
-        yes                   yes             → nothing to do
-        no                    yes             → silently correct has_local_copy to false
-                                                 (AttachmentUrlResolver already serves the
-                                                 bucket copy automatically — nothing was broken)
-        yes                   no              → reset to local_only, reset this object's
-                                                 file rows off 'verified' → "Push to bucket"
-                                                 reappears everywhere it normally does
-        no                    no              → status becomes 'missing'; surfaced with a
-                                                 "Remove attachment" action (the one case this
-                                                 plugin cannot repair, since there's no copy
-                                                 anywhere to recover from)
+Bucket object             Result
+matches the row        →  ok
+missing                →  copied back from the backup bucket if it holds
+                          a matching copy (current/, then archive/);
+                          otherwise uploaded again from this server's
+                          copy, on its own, and verified like a push;
+                          otherwise lost
+a different file       →  never overwritten; reported as different
 ```
 
+The attachment then ends up:
+
+- **ok**: stays (or returns to) `offloaded`; `has_local_copy` corrected
+  to match the original on disk.
+- **any file different**: `missing` with reason `different_file`. With
+  a backup bucket set, the Missing section offers a confirmed
+  **Restore from backup** (`AttachmentAuditor::restoreFromBackup()`,
+  the audit again with overwriting allowed).
+- **otherwise, any file lost**: `missing` with reason `not_found` (the
+  original is lost; **Remove attachment** offered) or `sizes_lost`
+  (only some sizes; the rest is still served, and the message points to
+  Pull then Regenerate).
+
+Only the lost or different files leave `verified`; every other file of
+a `missing` attachment is still served from the bucket. Full design and
+reasoning: `12-STAGING-AND-DISASTER-RECOVERY.md` Part A (A8's
+"Changed after the independent review" list replaces A2's table) and
+`07-OPEN-QUESTIONS.md` #47.
+
 Runs as an `audit_attachment` job per attachment, through the same
-queue/`BatchJobRunner` review-table-then-progress-popup every other
-bulk action here uses. No scheduled cron run — on demand only, and
-every run checks every offloaded attachment, not just ones touched
-since a previous run (there is no previous-run state to compare
-against).
+review-table-then-progress-popup and `BatchJobRunner` as every other
+per-site bulk action. On demand only, no scheduled run, and every run
+checks every eligible attachment. **Audit all sites using this bucket**
+(network screen, `NetworkAuditService`) queues the same job for every
+attachment with a current file in one bucket.
 
 ### Pull media back to server
 
@@ -273,22 +309,15 @@ For each one missing:
    down (exact bytes, no processing) — same download path "Pull media
    back to server" uses.
 2. Otherwise, call WordPress's own `wp_generate_attachment_metadata()`
-   for the attachment. This does **not** regenerate only the missing
-   size(s) — `wp_create_image_subsizes()` always starts from a fresh,
-   empty `sizes` array before generating (confirmed by reading
-   `wp-admin/includes/image.php` directly, not assumed), so calling it
-   recreates every currently-registered size from the original,
-   including ones that were already fine. There is no core entry point
-   for "regenerate only this one missing size" short of reimplementing
-   `_wp_make_subsizes()`'s internals — not something this plugin takes
-   on. Accepted as a real but bounded cost: only triggered when at
-   least one derivative is confirmed missing and unrecoverable from the
-   bucket, and the result (every current size, freshly generated) is
-   still correct, just not minimal. That call's own
-   `wp_update_attachment_metadata` write is already hooked by
-   `AttachmentEditedSubscriber` (Phase 3/5), which bumps the revision
-   and enqueues a fresh `push_attachment` job for the whole attachment
-   automatically — regenerating does not need its own re-sync logic.
+   and save the result. This recreates **every** registered size, not
+   only the missing ones: `wp_create_image_subsizes()` always starts
+   from an empty `sizes` array, and core has no "regenerate one size"
+   entry point. Accepted because it only runs when a derivative is
+   missing and not recoverable from the bucket, and the result is
+   still correct. The metadata write goes through
+   `AttachmentEditedSubscriber` (§5), which bumps the revision and
+   queues a fresh push when automatic offloading is on, so regenerating
+   needs no re-sync logic of its own.
 
 Step 1 is preferred over step 2 whenever possible: a verified bucket
 copy is a guaranteed byte-identical restore, where regenerating is a
@@ -299,14 +328,11 @@ general "fix any attachment's missing thumbnails" tool — see
 
 ## 8. Backup (Phase 7)
 
-One trigger — a sweep, scheduled or manual — handles everything.
+One trigger, a sweep (scheduled or manual), handles everything.
 `02-SAFETY.md` rule 3 ("replace before delete") still governs a
-superseded file, but satisfying it doesn't require rushing the backup
-ahead of schedule: it only requires that the sweep backs a file up
-*before* the same sweep deletes it, which is automatically true since
-both steps happen together. An earlier design split this into an
-immediate path and a scheduled path — see `07-OPEN-QUESTIONS.md` #53
-for why that was dropped in favor of one sweep.
+superseded file. It is satisfied because the sweep backs a file up
+*before* the same sweep deletes it, so the backup never has to run
+ahead of schedule. See `07-OPEN-QUESTIONS.md` #53.
 
 ### Backup is entirely conditional on being configured
 
@@ -315,8 +341,9 @@ A file leaves use: its revision is superseded (an edit, a regenerate),
 or its attachment is deleted with "also delete from the bucket" on (§6)
         ↓
 Is a backup bucket configured?
-  NO  → exactly today's behavior: delete the files directly,
-        mark 'deleted'. Nothing in this section applies.
+  NO  → delete the files directly (after checking the object is
+        this row's file), mark 'deleted'. Nothing else in this
+        section applies.
   YES → mark 'obsolete' instead of deleting; no bucket action yet
 ```
 
@@ -339,6 +366,8 @@ Repeat in batches of 25, same shape as the queue dispatcher:
   - Then, every 'verified' file with backed_up_at IS NULL:
       CopyObject → backup-bucket/{source}/current/{key}
       ETag matches → set backed_up_at = now
+      Once every current file of an attachment is mirrored, queue its
+      held 'remove_local_copy' job (retention "remove", §2)
         ↓
 Nothing left in either category
         ↓
@@ -383,12 +412,9 @@ enforces, from the independent review (`07-OPEN-QUESTIONS.md` #54):
   off for a day.
 
 "Back up now" only appears when no schedule is configured
-(`05-ADMIN-UI.md` §2) — unlike "Process queue now," which is always
-useful alongside cron, a configured schedule here is trusted to be
-sufficient on its own. The sweep itself follows "Process queue now"'s
-shape (`QueueDrainService`'s plain start/tick/stop): no admin-selected
-candidate list, just the same query run repeatedly until nothing
-matches.
+(`05-ADMIN-UI.md` §2). The sweep has the same plain start/tick/stop
+shape as "Process queue now" (`QueueDrainService`): no job rows and no
+admin-selected list, just the same queries run until nothing matches.
 
 Driving it: a second cron hook on the plugin's existing 5-minute
 schedule (`network_media_offload_backup_sweep`) continues whatever run
@@ -400,12 +426,10 @@ holds off while a restore is in progress.
 
 ### Restoring to any past point, for one bucket
 
-A real admin screen, not just a runbook (`05-ADMIN-UI.md` §2): pick a
-bucket, then pick a row from `network_media_backup_runs` (date, name,
-note, counts) to restore to. Any past run, not only the most recent —
-each file's own revision-row history already records exactly when it
-was live, so restoring to last month costs the same two queries as
-restoring to yesterday:
+On the network screen (`05-ADMIN-UI.md` §2): pick a bucket, then a
+row from `network_media_backup_runs` (date, name, note, counts). Any
+listed run, not only the most recent: each file row already records
+when it was live, so any point costs the same two queries:
 
 ```text
 Admin picks a bucket and a past run (restore point = that run's completed_at)
@@ -438,7 +462,9 @@ Details settled while building it (`07-OPEN-QUESTIONS.md` #53):
 - **Only runs inside the retention window are offered.** Any archive
   copy a restore to that run needs was made after it, so it's still
   there. Runs older than the window aren't shown rather than shown and
-  then only partly restorable.
+  then only partly restorable. Runs made with a different backup bucket,
+  or from before the backup bucket was last found emptied, aren't shown
+  either.
 - **Stop really stops** (unlike the backup sweep's Stop). Both queries
   shrink as they're worked, so running the same restore again resumes
   it, and repeating a finished restore finds nothing to do.

@@ -3,10 +3,14 @@
 ## Technical identity
 
 ```text
-Plugin directory: network-media-offload
-Text domain:      network-media-offload
-Namespace:        NetworkMediaOffload
-DB table prefix:  network_media_   (already used throughout 01-ARCHITECTURE-AND-DATA.md)
+Plugin directory:        network-media-offload
+Text domain:             network-media-offload
+Namespace:               NetworkMediaOffload
+DB table prefix:         {$wpdb->base_prefix}network_media_   (network-wide tables, see 01-ARCHITECTURE-AND-DATA.md §3)
+Options, hooks, actions: network_media_offload_
+PHP constants:           NETWORK_MEDIA_OFFLOAD_
+Script/style handles:    network-media-offload-
+CSS classes and IDs:     nmo-
 ```
 
 ## Platform
@@ -16,6 +20,8 @@ DB table prefix:  network_media_   (already used throughout 01-ARCHITECTURE-AND-
 - Composer for dependency management and PSR-4 autoloading
   (`NetworkMediaOffload\` → `src/`), matching the `src/` layout in
   `01-ARCHITECTURE-AND-DATA.md` §1.
+- `aws/aws-sdk-php` as the S3-compatible client for DigitalOcean
+  Spaces (the only runtime dependency).
 
 ## Code rules
 
@@ -40,9 +46,8 @@ DB table prefix:  network_media_   (already used throughout 01-ARCHITECTURE-AND-
   duplication risk isn't only within one operation's admin-UI/AJAX/
   cron layers, it's any structurally repeated pattern anywhere in the
   codebase, including ones that look like "just a few lines" each
-  time they're retyped. A full-codebase audit found seven such
-  patterns duplicated two to six times each — see
-  `07-OPEN-QUESTIONS.md` #38.
+  time they're retyped. See `07-OPEN-QUESTIONS.md` #38 for the
+  duplicated patterns an audit found.
 - **Before creating a new class, support file, JS module, or helper,
   first identify the existing class/module that already owns that
   responsibility and extend it when the new behavior fits there.**
@@ -82,6 +87,7 @@ DB table prefix:  network_media_   (already used throughout 01-ARCHITECTURE-AND-
   duplicate jobs racing each other is exactly the class of bug the
   atomic `claimBatch()` design already prevents at the claiming end;
   it needs the same discipline at the creating end.
+  `MediaJobRepository::create()` does this check for every caller.
 - **Logic implemented in both PHP and JavaScript for the same
   computation (a live preview mirroring a server-side transform, a
   formatter, a validator) must be checked for identical semantics, not

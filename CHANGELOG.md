@@ -100,95 +100,6 @@ logged and when.
 - Phase 6: the per-site "Needs attention" section now also lists an
   attachment whose deletion failed to remove its files from the
   bucket, with its own "Retry delete" action.
-
-### Changed
-- Phase 7: with a backup bucket set, "remove local copy after verified"
-  keeps a new file's local copy until the backup has copied it, so no
-  file is ever in only one place. The backup then removes it, and "Free
-  local disk space" skips files not yet backed up.
-- Phase 7: restore only offers backups made with the current backup
-  bucket, and none from before that bucket was found emptied.
-- Phase 7: saving a live bucket as the backup bucket is refused (backup
-  stays off, with the reason shown), and changing the backup bucket
-  makes the next backup copy every file into the new one.
-- Phase 7: only one request at a time works a backup or a restore, a
-  backup won't start during a restore (or the reverse), and an abandoned
-  restore no longer holds the scheduled backup off for a day.
-- Phase 7: with a backup bucket configured, files from an edited
-  attachment's previous version, and files of a deleted attachment
-  (with "also delete from the bucket" on), are no longer removed from
-  the live bucket right away. They're removed by the next backup, after
-  being archived. With no backup bucket set, nothing changes.
-- Phase 6: deleting a WordPress attachment with "also delete from the
-  bucket" turned on now removes its bucket files through the same
-  background job queue every push uses (retrying automatically on
-  failure) instead of a single synchronous attempt made during the
-  deletion request itself.
-- Phase 6: the Media Library "Filter by offload status" dropdown (both
-  views) now has a "Missing" option.
-
-### Fixed
-- Phase 7: a backup no longer copies a live file that doesn't match its
-  record into the backup, where it would have replaced a good copy.
-- Phase 7: a restore no longer overwrites a different file already at a
-  file's location.
-- Phase 7: with backup off, deleting a file from the bucket first
-  checks the object there is that file, and leaves anything else alone.
-- Phase 7: a replaced or deleted file already gone from the bucket no
-  longer fails on every backup forever. It is recorded from its backup
-  copy if one exists, or marked missing.
-- Phase 7: an attachment the audit marks Missing because one size is
-  lost keeps serving its original and every other size from the
-  bucket. Only "original lost" offers "Remove attachment".
-- Phase 7: a file gone from the bucket but still on this server is
-  uploaded again on its own by the audit, instead of resetting the
-  whole attachment to "Local only".
-- Phase 7: archiving checks the live object before copying and again
-  before deleting, so a different file put at the key is never deleted
-  or copied into the archive, and such a row no longer fails every
-  backup.
-- Phase 7: a backup bucket found emptied only hides that bucket's
-  restore points. Restore points from before database version 1.9.2
-  are offered again when backup was off during the upgrade.
-- Phase 7: "Push existing media" no longer counts or pushes Missing
-  attachments. A push could only fail for them (no local file) or
-  collide (a different file at the key), which would have replaced the
-  Missing finding and its "Restore from backup" button with Failed.
-  Found by the browser test.
-- Phase 6: a misnamed or deleted bucket no longer makes the audit mark
-  every file Missing. The audit now changes nothing and retries.
-- Phase 7, from an independent review before release: a backup could
-  remove a file from the live bucket while trusting an archive copy
-  that no longer existed; two versions of one file archived on the same
-  day could overwrite each other; and a file sharing its bucket path
-  with a newer one could be deleted or overwritten by a backup or
-  restore. Backups now check the archive copy first, archive copies
-  are stored per file, and a path still in use by another file is left
-  alone. Failed backup copies are now logged with the reason.
-- Saving a blank delivery domain now stores "none" instead of an empty
-  value. No visible change; found while making sure a blank backup
-  schedule can't be saved as midnight.
-- "Process queue now": pressing Stop now shows its own explanation
-  ("Stopped watching. Any jobs already processed stay processed")
-  instead of a bare "Stopped."
-- Phase 6: the "Push to bucket" row action, Grid popup button, and
-  single edit screen button were still shown for an attachment marked
-  "Missing" — clicking any of them always failed harmlessly ("no local
-  file to push"), since a Missing attachment has nothing local either,
-  but showing an action that can never succeed next to that status was
-  confusing. Now hidden for "Missing" the same way it already was for
-  "Offloaded."
-- Phase 6: a job left over from before an attachment was deleted (most
-  commonly: auto-queued on upload, never consumed because the file was
-  pushed manually first) could run afterward and silently overwrite the
-  attachment's "deleted" status back to "failed," turning its "Needs
-  attention" row into a dead link (a push action for a post that no
-  longer exists) instead of the correct "Retry delete." Any job still
-  pending for an attachment is now cancelled the moment it's deleted.
-- Phase 6: a "Retry delete" that eventually succeeded didn't clear the
-  note from its earlier failed attempt, so a fully-resolved deletion
-  kept showing in "Needs attention" forever.
-
 - Post-Phase-5: Media Library Grid view cards now show a small colored
   offload-status marker in the top-right corner for at-a-glance status
   scanning.
@@ -204,9 +115,6 @@ logged and when.
 - Post-Phase-5: added a dry-run-by-default WP-CLI eval-file repair
   script for the specific `2025/09/Icon-2.svg` object-key collision
   case.
-- Technical plan drafted (`plan/`), covering architecture, data model,
-  safety rules, multisite/storage configuration, upload and queue
-  flow, admin UI, and roadmap.
 - Phase 1: plugin scaffold with Composer/PSR-4 autoloading, and the
   four Phase 1 database tables (network settings, site settings,
   media objects, object files), created on network activation.
@@ -310,17 +218,6 @@ logged and when.
   point at files that no longer existed. Verified live: every URL in a
   real image's `srcset` attribute resolved to the bucket, confirmed by
   an actual public fetch.
-- Post-Phase-5: a blind code audit (run deliberately without any plan
-  document, code only) found and fixed four more real gaps — full
-  detail in `plan/07-OPEN-QUESTIONS.md` #28:
-  - Non-image attachment thumbnails (PDFs, etc.) never resolved to the
-    bucket once local files were removed, only real images did.
-  - Editing an attachment orphaned its previous revision's bucket
-    files forever, with no cleanup even on a full delete.
-  - A site deleted from the network left its queued jobs erroring
-    against a site that no longer exists, forever, with no cleanup.
-  - The "also delete from the bucket" setting's help text contradicted
-    its own warning one line above it (see Fixed, below).
 - Post-Phase-5: worked through the rest of the audit's findings —
   full detail in `plan/07-OPEN-QUESTIONS.md` #30–#31:
   - A "Process queue now" button on the network settings screen —
@@ -364,7 +261,6 @@ logged and when.
 - Post-Phase-5: a new "Offloaded, local copy intact" status, distinct
   from plain "Offloaded" — shown in the list view, the status filter,
   the Grid popup, and the single edit screen.
-
 - Post-Phase-5: arbitrary `[width, height]` image size requests are
   now resolved through WordPress's own intermediate-size selection and
   served from verified bucket rows once local copies are gone.
@@ -372,6 +268,30 @@ logged and when.
   action now includes a File type column.
 
 ### Changed
+- Phase 7: with a backup bucket set, "remove local copy after verified"
+  keeps a new file's local copy until the backup has copied it, so no
+  file is ever in only one place. The backup then removes it, and "Free
+  local disk space" skips files not yet backed up.
+- Phase 7: restore only offers backups made with the current backup
+  bucket, and none from before that bucket was found emptied.
+- Phase 7: saving a live bucket as the backup bucket is refused (backup
+  stays off, with the reason shown), and changing the backup bucket
+  makes the next backup copy every file into the new one.
+- Phase 7: only one request at a time works a backup or a restore, a
+  backup won't start during a restore (or the reverse), and an abandoned
+  restore no longer holds the scheduled backup off for a day.
+- Phase 7: with a backup bucket configured, files from an edited
+  attachment's previous version, and files of a deleted attachment
+  (with "also delete from the bucket" on), are no longer removed from
+  the live bucket right away. They're removed by the next backup, after
+  being archived. With no backup bucket set, nothing changes.
+- Phase 6: deleting a WordPress attachment with "also delete from the
+  bucket" turned on now removes its bucket files through the same
+  background job queue every push uses (retrying automatically on
+  failure) instead of a single synchronous attempt made during the
+  deletion request itself.
+- Phase 6: the Media Library "Filter by offload status" dropdown (both
+  views) now has a "Missing" option.
 - Post-Phase-5: bumped the plugin asset version to `0.1.4` so browsers
   fetch the Grid view status-marker CSS/JS.
 - Post-Phase-5: bucket object keys now use WordPress's actual
@@ -467,6 +387,66 @@ logged and when.
   the review popup" logic. See `plan/07-OPEN-QUESTIONS.md` #37.
 
 ### Fixed
+- Phase 7: a backup no longer copies a live file that doesn't match its
+  record into the backup, where it would have replaced a good copy.
+- Phase 7: a restore no longer overwrites a different file already at a
+  file's location.
+- Phase 7: with backup off, deleting a file from the bucket first
+  checks the object there is that file, and leaves anything else alone.
+- Phase 7: a replaced or deleted file already gone from the bucket no
+  longer fails on every backup forever. It is recorded from its backup
+  copy if one exists, or marked missing.
+- Phase 7: an attachment the audit marks Missing because one size is
+  lost keeps serving its original and every other size from the
+  bucket. Only "original lost" offers "Remove attachment".
+- Phase 7: a file gone from the bucket but still on this server is
+  uploaded again on its own by the audit, instead of resetting the
+  whole attachment to "Local only".
+- Phase 7: archiving checks the live object before copying and again
+  before deleting, so a different file put at the key is never deleted
+  or copied into the archive, and such a row no longer fails every
+  backup.
+- Phase 7: a backup bucket found emptied only hides that bucket's
+  restore points. Restore points from before database version 1.9.2
+  are offered again when backup was off during the upgrade.
+- Phase 7: "Push existing media" no longer counts or pushes Missing
+  attachments. A push could only fail for them (no local file) or
+  collide (a different file at the key), which would have replaced the
+  Missing finding and its "Restore from backup" button with Failed.
+  Found by the browser test.
+- Phase 6: a misnamed or deleted bucket no longer makes the audit mark
+  every file Missing. The audit now changes nothing and retries.
+- Phase 7, from an independent review before release: a backup could
+  remove a file from the live bucket while trusting an archive copy
+  that no longer existed; two versions of one file archived on the same
+  day could overwrite each other; and a file sharing its bucket path
+  with a newer one could be deleted or overwritten by a backup or
+  restore. Backups now check the archive copy first, archive copies
+  are stored per file, and a path still in use by another file is left
+  alone. Failed backup copies are now logged with the reason.
+- Saving a blank delivery domain now stores "none" instead of an empty
+  value. No visible change; found while making sure a blank backup
+  schedule can't be saved as midnight.
+- "Process queue now": pressing Stop now shows its own explanation
+  ("Stopped watching. Any jobs already processed stay processed")
+  instead of a bare "Stopped."
+- Phase 6: the "Push to bucket" row action, Grid popup button, and
+  single edit screen button were still shown for an attachment marked
+  "Missing" — clicking any of them always failed harmlessly ("no local
+  file to push"), since a Missing attachment has nothing local either,
+  but showing an action that can never succeed next to that status was
+  confusing. Now hidden for "Missing" the same way it already was for
+  "Offloaded."
+- Phase 6: a job left over from before an attachment was deleted (most
+  commonly: auto-queued on upload, never consumed because the file was
+  pushed manually first) could run afterward and silently overwrite the
+  attachment's "deleted" status back to "failed," turning its "Needs
+  attention" row into a dead link (a push action for a post that no
+  longer exists) instead of the correct "Retry delete." Any job still
+  pending for an attachment is now cancelled the moment it's deleted.
+- Phase 6: a "Retry delete" that eventually succeeded didn't clear the
+  note from its earlier failed attempt, so a fully-resolved deletion
+  kept showing in "Needs attention" forever.
 - Post-Phase-5: Elementor Pro's Custom Fonts feature prints its
   `@font-face` CSS as one inline stylesheet
   (`elementor-pro-custom-fonts-inline-css`) built once when a font is

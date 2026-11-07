@@ -12,44 +12,41 @@ blank screen.
 ## 2. Network Admin screen (super admin only)
 
 **Network Admin → Network Media Offload** (its own top-level menu
-item — not nested under Settings; a super admin manages enough
-network-wide state here that it earns its own menu entry rather than
-competing for attention inside Settings' own submenu list)
+item, not nested under Settings, since a super admin manages a lot of
+network-wide state here).
 
 - DigitalOcean Spaces connection form: region, access key, secret key.
   Each field has a short inline explanation of what it is and where to
   find it in the DigitalOcean dashboard. There's no separate "endpoint"
-  field — DigitalOcean Spaces endpoints always follow
-  `https://{region}.digitaloceanspaces.com`, so asking for both risks
-  the two silently disagreeing (e.g. an endpoint left over from a
-  different region than the one currently selected). The endpoint is
-  derived from region, not entered.
-- **Test Connection** button — calls the bucket, reports success/
-  failure in plain language before anything else can be configured.
-  In dedicated mode it checks every configured dedicated bucket, not
-  just the first one.
-  Disabled/greyed with a tooltip explaining why until credentials are
-  filled in.
+  field: the endpoint is always derived from the region
+  (`https://{region}.digitaloceanspaces.com`), so the two can't
+  disagree. Saved keys are shown masked, with a **Replace** button.
+- **Test Connection** button: tests whatever is currently in the form,
+  saved or not, and reports success or failure in plain language. In
+  dedicated mode it checks every configured dedicated bucket, not just
+  the first one. If the keys, region or a bucket name are missing, it
+  says which to enter first.
 - Bucket mode choice: **Shared bucket** vs. **Dedicated bucket per
   site**, shown as two clearly explained cards, not a dropdown —
   each card states in one sentence what it means and shows the
   resulting example file path.
-- Per-mode configuration appears only once a mode is chosen:
-  - Shared mode: the one bucket name, plus a **delivery domain**
-    field, defaulted to "Use the DigitalOcean-provided domain" with an
-    option to switch to a custom domain. A live example URL updates as
-    these fields change.
+- Per-mode configuration shows the panel for the chosen mode:
+  - Shared mode: the one bucket name, plus a **delivery domain** text
+    field (blank means the DigitalOcean-provided domain; a custom
+    domain overrides it). A live example URL updates as these fields
+    change.
   - Dedicated mode: the per-site bucket list, each row with its own
-    bucket name field and its own delivery domain field (same default/
-    override choice, per site).
+    bucket name field and its own delivery domain field (same blank
+    default, per site). A blank bucket name leaves that site
+    unconnected.
 - Inline help on the delivery domain field explains what it's for in
   plain language: "This is the web address used to serve your files.
-  By default it's the one DigitalOcean gives your bucket. You can
+  By default it is the one DigitalOcean gives your bucket. You can
   switch to a custom domain later without affecting any files already
   pushed to the bucket."
-- A visible warning wherever a change would affect where *future*
-  files go: "This does not move any files that are already offloaded.
-  It only affects new pushes from now on."
+- A visible warning under the mode cards: "Changing bucket mode or a
+  bucket name does not move any files that are already offloaded. It
+  only affects new pushes from now on."
 - **"When a media file is deleted in WordPress" checkbox**, off by
   default: *"Also delete it from the bucket."* Plain-language helper
   text right under it explains the tradeoff either way — leaving it
@@ -58,47 +55,45 @@ competing for attention inside Settings' own submenu list)
   WordPress permanently deletes it from the bucket too, network-wide,
   with no undo. Turning it **on** requires an explicit one-time
   confirmation dialog restating exactly that before it takes effect.
-- **Process queue now** button — no confirmation, no review table
-  (there's nothing to select; it just runs the same dispatcher the
-  cron schedule uses). Opens straight to a progress popup that keeps
+- **"When this plugin is deleted" checkbox**, off by default: *"Remove
+  all plugin data if this plugin is deleted."* Turning it on needs a
+  one-time confirmation. When on, `uninstall.php` drops the plugin's
+  tables and options; nothing in any bucket is touched either way.
+- **Process queue now** button: no confirmation, no review table
+  (there's nothing to select; it runs the same dispatcher the cron
+  schedule uses). Opens straight to a progress popup that keeps
   ticking until the network-wide queue is empty or **Stop** is
-  clicked. Stop only stops the popup from watching — it never undoes a
+  clicked. Stop only stops the popup from watching; it never undoes a
   job already processed. See `plan/07-OPEN-QUESTIONS.md` #30 and #33.
-- **Backup section (Phase 7)**: a backup bucket name field, a retention
-  period in days (default 30), and an optional scheduled hour for the
-  automated sweep (blank means no automatic schedule). Plain-language
-  note on what this covers: new files are mirrored and superseded files
-  are archived-then-removed from the live bucket, both on the same
-  sweep — a file is never removed from the live bucket until its backup
-  copy exists, but that happens at the next sweep, not instantly.
-  A **"Back up now"** button — same shape as **Process queue now** (no
-  review table; nothing to select), a progress popup that keeps running
-  the same sweep until there's nothing left or the admin stops watching
-  — but **only shown when no scheduled hour is set**. A configured
-  schedule is trusted to be enough on its own, unlike the queue's own
-  button, which stays useful even with cron configured. See
-  `plan/07-OPEN-QUESTIONS.md` #53.
-  The name and note fields sit next to the button (both optional), and
-  the popup's Stop only stops watching: cron finishes the run.
-  The backup bucket must be in the same region as the live buckets
+- **Backup section (Phase 7)**: settings fields for the backup bucket
+  name (blank turns backup off), a retention period in days (default
+  30, minimum 1), and a "Run a backup every day at" dropdown of hours
+  in the network's timezone, with "No schedule" as its blank option so
+  "no schedule" can never be saved as midnight. A plain-language note
+  explains that new files are mirrored and superseded files are
+  archived, then removed from the live bucket, on the same sweep, so a
+  file never leaves the live bucket before its backup copy exists. The
+  backup bucket must be in the same region as the live buckets
   (DigitalOcean only copies between buckets in one region); its help
-  text says so, **Test Connection** checks it when one is entered, and
-  saving shows a one-time error if it can't be reached or is one of the
-  live buckets (the save still goes through).
-  Settings fields: the backup bucket name (blank turns backup off), a
-  retention period in days (minimum 1), and a "Run a backup every day
-  at" dropdown of hours in the network's timezone, with "No schedule"
-  as its blank option, so "no schedule" can never be saved as midnight.
+  text says so, and **Test Connection** checks it when one is entered.
+  If the backup bucket is one of the live buckets, it isn't saved and
+  backup stays off; the rest of the form still saves, with a one-time
+  error. If it can't be reached, everything saves and the same error
+  explains that backups will fail until it's fixed.
+- **Back up now (Phase 7)**: only shown when a backup bucket is set and
+  no scheduled hour is. Optional name and note fields, and a button
+  that opens the shared no-review-table progress popup running the
+  sweep until nothing is left. The popup's Stop only stops watching:
+  cron finishes the run. See `plan/07-OPEN-QUESTIONS.md` #53.
 - **Restore (Phase 7)**: a **Restore from backup** section, shown once
   a backup bucket is set. A bucket dropdown (every source bucket the
   backup holds copies for — one site, in dedicated mode) and, below it,
   a table of every finished run still inside the retention window
   (`network_media_backup_runs`) — finish time, name, note, and file
   counts ("14 new, 3 archived, 0 failed") — not just the most recent
-  one, picked with a radio button. Any listed run can be picked, at the
-  same cost regardless of how far back it is. Built on the page rather
-  than inside the shared popup, since the popup's review table is a
-  multi-select checkbox list and this is a single choice. **Restore this
+  one, picked with a radio button. Built on the page rather than in the
+  shared popup, since the popup's review table is a multi-select
+  checkbox list and this is a single choice. **Restore this
   bucket…** fetches the real counts, then shows a plain-language
   confirmation: how many files will be put back, how many added since
   will be removed (and that removed files stay in the backup's archive
@@ -118,18 +113,14 @@ competing for attention inside Settings' own submenu list)
   recovery action after files were deleted from a bucket outside
   WordPress, or a bucket was re-created empty. See
   `12-STAGING-AND-DISASTER-RECOVERY.md` A4.
-- **Backup history reset notice (Phase 7 completion)**: for seven days
-  after the backup bucket was found emptied or replaced, a warning
-  explains that everything is being copied into it again and older
-  restore points are gone.
+- Above the form: the "This install" ownership section (§7), any
+  one-time backup-bucket save error, and the domain warnings (§7).
 
 ## 3. Per-Site screen (each connected site's own admin)
 
 **Site Admin → Media → Network Media Offload** (a submenu of the
-site's own Media menu, alongside Library and Add Media File — this
-screen is fundamentally about media the site already has, so it
-belongs next to the rest of the Media Library rather than cluttering
-the top level of every site's admin menu). In shared mode, sites are
+site's own Media menu, next to the Media Library it acts on; needs
+`manage_options`). In shared mode, sites are
 connected only when a shared bucket is configured; in dedicated mode,
 only sites with a dedicated bucket assigned in Network Settings show
 this menu and related Media Library controls.
@@ -150,8 +141,9 @@ this menu and related Media Library controls.
   automatically).
 - Status summary: counts of Local only / Queued / Pushing / Offloaded /
   Failed / Missing for this site.
-- **Push existing media to bucket** button — always shows exactly how
-  many files and roughly how much data will be affected first. Clicking
+- **Push existing media to bucket** button, with a line showing how
+  many files and how much data aren't pushed yet (cached for a few
+  minutes, with a **Recalculate** link). Clicking
   it opens a **review table** listing every un-offloaded file (each
   pre-checked, with its size) rather than starting immediately —
   unchecking a row excludes it from this run. **Start** begins the
@@ -188,17 +180,17 @@ this menu and related Media Library controls.
   - **Audit this site** — checks every file of every offloaded (or
     previously missing) attachment against local disk and the bucket
     by content, silently correcting `has_local_copy` where nothing's
-    actually wrong, and copying a file lost from the bucket back from
-    the backup bucket when one holds it (Phase 7 completion: the one
-    repair it does on its own, since it only ever writes into an empty
-    location and is checked by ETag). Otherwise it surfaces a **Push to
-    bucket**-eligible row (reverted to "Not yet pushed") when the local
-    file is still there, and a **Remove attachment** row (status
-    "Missing") when no copy exists anywhere. The **Missing** section
-    shows what the audit found for each row. Where the bucket holds a
-    different file at the attachment's location, the row offers
-    **Restore from backup** (a `confirm()` first; the only action in
-    this plugin that overwrites a bucket object) instead of Remove.
+    actually wrong. A file lost from the bucket is copied back from the
+    backup bucket when it holds one, or else uploaded again from this
+    server's copy; both only write into an empty location and are
+    checked by ETag. Anything left becomes "Missing" and is listed in
+    a **Missing** section showing what the audit found per attachment:
+    **Remove attachment** (with a `confirm()`) when the original is
+    gone everywhere, no action when only some sizes are lost (the
+    message points to Pull then Regenerate), and, where the bucket
+    holds a different file at the attachment's location and a backup
+    bucket is set, **Restore from backup** (a `confirm()` first; the
+    only action in this plugin that overwrites a bucket object).
   - **Pull media back to server** — downloads any file verified in the
     bucket but missing locally, back to its original path. Never
     touches the bucket copy.
@@ -213,123 +205,83 @@ this menu and related Media Library controls.
   for literal `/wp-content/uploads/` links described in
   `plan/07-OPEN-QUESTIONS.md` #42; it does not run in admin, AJAX,
   REST, or Elementor editor/preview contexts. The normal WordPress
-  attachment URL filters and Elementor SVG metadata fix remain active
-  serving behavior for offloaded media.
+  attachment URL filters, the Elementor SVG metadata fix, and the
+  redirect of a direct request for a removed uploads file to its bucket
+  copy (`plan/07-OPEN-QUESTIONS.md` #52) stay active regardless of
+  this setting.
 
 All of the above (including Phase 6's reconciliation actions) share
 one implementation: a single review-table-then-progress-popup
 component (`assets/admin-bulk-action-popup.js`) and a single
 job-creation/polling engine (`BatchJobRunner`), reused by every bulk
-action in this plugin — see §4 below and
+action in this plugin, including the Media Library ones in §4. See
 `plan/10-BUCKET-SYNC-COMPARISON.md` §2 for why a review step before
 running was added, and `plan/07-OPEN-QUESTIONS.md` #33 for the decision
-to share one component instead of building it four times.
+to share one component. The popup's resilience to dropped ticks and
+cache flushes is in `plan/04-UPLOAD-AND-QUEUE-FLOW.md` §1.
 
 ## 4. Media Library integration
 
-**Phase 2 (what's actually there right now):** a plain "Push to
-bucket" row action on each attachment in the Media Library **list**
-view (not the grid view — WordPress row actions only exist in the
-list table). Clicking it redirects back with a plain-language success/
-failure notice — a single file, still a deliberately minimal trigger,
-not the real UI described below.
+Everything here appears only on a connected site (§3).
 
-**The Bulk Actions "Push to bucket" entry** originally looped the same
-synchronous push over the whole selection in one request (accepted as
-a real timeout risk on a large selection, only ever warned about above
-20 files). It now opens the same review-table-then-progress-popup
-component §3 uses: the selection is checked against current status
-first (already-offloaded attachments are excluded from the table, with
-a count shown instead), then **Start** enqueues whatever's left
-through the real background queue instead of pushing synchronously —
-removing the timeout risk instead of just warning about it. See
-`plan/07-OPEN-QUESTIONS.md` #18 and #33.
+**Status display.** A plain-language **Offload status** column in the
+List view, and the same status in the **Grid view attachment details
+popup** and the **single attachment edit screen** (both rendered from
+`attachment_fields_to_edit`, so one implementation covers both). Labels
+come from `OffloadStatusPresenter`: Not yet pushed / Queued / Pushing… /
+Offloaded (or "Offloaded, local copy intact") / Failed: *reason* /
+Missing. There is no separate
+`Uploading`/`Verifying` state or badge styling (see
+`plan/07-OPEN-QUESTIONS.md` #21). Grid view attachment cards also show
+a small colored dot in the top-right corner for the same status, so
+the grid can be scanned without opening each attachment.
 
-**A second Bulk Actions entry, "Remove local copy from server,"**
-does the same retroactive cleanup as §3's "Free local disk space"
-button, over the admin's selection instead of every eligible file on
-the site — attachments in the selection that aren't offloaded, or
-already have no local copy, are excluded from the review table the
-same way already-offloaded ones are excluded from the push entry
-above. Both Bulk Actions entries share one popup script
+**Single-attachment "Push to bucket".** A row action in the List view,
+and a button next to the status in the Grid popup and edit screen.
+Shown only while the attachment can still be pushed (not `offloaded`
+or `missing`); `PushAttachmentService` also refuses a no-op push
+itself, so this holds even if the action is triggered directly
+(`plan/07-OPEN-QUESTIONS.md` #20).
+It pushes synchronously in that request and redirects back with a
+plain-language success/failure notice.
+
+**Bulk Actions: "Push to bucket" and "Remove local copy from
+server."** Both open the shared review-table-then-progress popup (§3).
+The selection is checked against current status first: attachments
+already offloaded (push), or not offloaded or with no local copy
+(remove), are left out of the table with a count shown instead.
+**Start** queues the rest through the real background queue. "Remove
+local copy from server" is the same retroactive cleanup as §3's
+**Free local disk space**, over the selection instead of the whole
+site. Both entries share one script
 (`assets/admin-media-library-bulk-actions.js`), which reads a list of
-registered action configs rather than being hardcoded to one — see
-`plan/07-OPEN-QUESTIONS.md` #36.
+action configs registered through the
+`network_media_offload_bulk_actions` filter. See
+`plan/07-OPEN-QUESTIONS.md` #18, #33 and #36.
 
-**Both actions also appear in the Grid view's "Bulk Select" toolbar**,
-not just the List view dropdown — Grid view has no PHP filter for bulk
-actions (its toolbar is JS-only, the same reason the status filter
-dropdown below needed its own script), so
+Both actions also appear in the **Grid view's "Bulk Select" toolbar**.
+Grid view has no PHP filter for bulk actions, so
 `assets/admin-media-grid-bulk-actions.js` adds one button per
-registered action there, shown/enabled the same way core's own
-"Delete permanently" button is. Both trigger surfaces call the same
-shared function (`NMOBulkPopup.openForIds()`) — this is a second
-*trigger* for the same two actions, not a second implementation of
-them. See `plan/07-OPEN-QUESTIONS.md` #37.
+registered action, shown and enabled the same way core's "Delete
+permanently" button is. Both surfaces call the same
+`NMOBulkPopup.openForIds()`. See `plan/07-OPEN-QUESTIONS.md` #37.
 
-**A "Filter by offload status" dropdown** exists in both views, next
-to WordPress's own filters (mime type, date):
+**"Filter by offload status" dropdown** in both views, next to
+WordPress's own filters:
 
 - **List view**: a native filter dropdown (`restrict_manage_posts` +
-  `pre_get_posts`), exactly the same mechanism WordPress's own filters
-  use — submits with the rest of the form when "Filter" is clicked.
-- **Grid view**: WordPress has no PHP hook for adding a Grid view
-  filter (its queries run through `wp_ajax_query_attachments()`, not a
-  page-load `WP_Query`), so this one is added to the attachments-
-  browser toolbar via JS (`assets/admin-media-grid-status-filter.js`,
-  extending `wp.media.view.AttachmentsBrowser`/`AttachmentFilters`),
-  reading the same option list from `OffloadStatusFilter` so the
-  wording never drifts between the two views.
+  `pre_get_posts`), submitted with the rest of the form.
+- **Grid view**: WordPress has no PHP hook for a Grid view filter, so
+  it is added to the attachments-browser toolbar via JS
+  (`assets/admin-media-grid-status-filter.js`), with the query
+  narrowed through `ajax_query_attachments_args`. It reads the same
+  option list from `OffloadStatusFilter`, so the wording matches the
+  List view.
 
 Options: Not yet pushed / Queued / Pushing… / Offloaded / Offloaded,
-local copy intact / Failed / Missing — the same vocabulary
-`OffloadStatusPresenter` already uses elsewhere, minus the
-per-attachment failure reason (a dropdown option can't show a
-different one per row). See `plan/07-OPEN-QUESTIONS.md` #35. The two
-offloaded options split in #36 once "does it still have a local
-copy" became its own tracked, filterable fact.
-
-Also Phase 2: a plain-language **status column** in the Media Library
-list view (Not yet pushed / Offloaded / Failed: *reason*), and the
-same status plus a "Push to bucket" button in the **Grid view
-attachment details popup** and the **single attachment edit screen** —
-both of those render from the same underlying WordPress mechanism
-(`attachment_fields_to_edit`), so one implementation covers both.
-Grid view attachment cards also show a small top-right colored marker
-using the same status slug, so the grid can be scanned without opening
-each attachment popup.
-Values shown are read directly from `network_media_objects.status`;
-in Phase 2's synchronous flow the only statuses ever actually seen are
-"not yet pushed," "offloaded," or "failed" — `queued`/`pushing`/
-`verifying` exist in the data model but nothing produces them as an
-observable state until Phase 3's queue does.
-
-The row action and the Grid popup/edit screen button are only shown
-for an attachment that **isn't** already offloaded — once it is,
-there's nothing left to trigger, so the button disappears rather than
-sitting there able to re-run a no-op push. The Bulk Actions entry
-itself stays visible regardless (it's a selection-level menu item, not
-tied to one attachment's status), but pushing a selection that
-includes already-offloaded attachments reports them separately in the
-resulting notice ("N pushed, N already offloaded, N failed") rather
-than counting them as freshly pushed. `PushAttachmentService` enforces
-the "nothing to push" outcome itself, not just the UI, so this holds
-even if the action is triggered directly. See
-`plan/07-OPEN-QUESTIONS.md` #20.
-
-**Phase 3 (what's actually there now):** the same three surfaces above
-start showing real `Queued` / `Pushing…` states — still plain text,
-same as Phase 2, as jobs actually move through the queue instead of
-only ever showing the instantaneous end result of a synchronous push.
-No separate `Uploading`/`Verifying` split and no status-badge styling
-— both were in this section's original wording but turned out not to
-be needed for the roadmap's actual exit condition, and adding either
-would have been scope beyond what was asked for. See
-`plan/07-OPEN-QUESTIONS.md` #21. A failed attachment shows
-`Failed: <reason>` exactly as it already did in Phase 2 — there's no
-"Needs attention" list yet; that's still Phase 4's per-site screen, and
-until it exists, the existing manual "Push to bucket" trigger is the
-only recovery path for a failed attachment.
+local copy intact / Failed / Missing (no per-row failure reason, since
+a dropdown option can't show one). See `plan/07-OPEN-QUESTIONS.md` #35
+and #36.
 
 ## 5. What's explicitly not built in v1
 
@@ -361,7 +313,9 @@ last 26 hours (measured from the last finished run, or from when the
 settings were last saved if there has never been one), it says so and
 points at the same server-level cron fix. With or without a schedule,
 it also warns when the latest finished backup had failed copies,
-pointing at Test Connection. See
+pointing at Test Connection, and, for seven days after the backup
+bucket was found emptied, that everything is being copied into it
+again and older restore points are gone (Phase 7 completion). See
 `plan/07-OPEN-QUESTIONS.md` #53.
 
 On a copy of the database, or a network nothing has claimed yet, these

@@ -41,8 +41,8 @@ diverge, even briefly.
 
 User/operator facing. Describes what the plugin can actually do
 **right now** — not the roadmap, not what's planned, not what a
-future phase will add. If Phase 3 (automatic new-upload offload) isn't
-built yet, the README doesn't mention it as something the plugin does.
+future phase will add. If a feature isn't built yet, the README doesn't
+mention it as something the plugin does.
 
 Update it at the close of every phase in `06-ROADMAP.md`, before that
 phase is considered done (see §6 below).
@@ -84,7 +84,7 @@ a rule in `02-SAFETY.md`.
 
 `Schema::maybeMigrate()` already handles ordinary schema evolution on
 its own, automatically, the moment new code loads — no manual step,
-covered in `01-ARCHITECTURE-AND-DATA.md`. Most changes don't need
+covered in `01-ARCHITECTURE-AND-DATA.md` §3. Most changes don't need
 anything more than that: `status`/`job_type` columns are free-text
 `VARCHAR`, so a new value (a new status, a new job type) never needs a
 migration at all, and a straightforward backfill belongs as its own
@@ -128,8 +128,7 @@ At meaningful milestones (end of a phase, before a release, after a
 run of related feature work), run a code audit by a reviewer with no
 prior context on the recent work — deliberately not primed with
 `plan/`, `README.md`, or the conversation history that produced the
-code, the same way `10-BUCKET-SYNC-COMPARISON.md`'s original review
-was run. Focus areas: DRY violations (duplicated logic, parallel
+code, the same way the audit in `07-OPEN-QUESTIONS.md` #38 was run. Focus areas: DRY violations (duplicated logic, parallel
 implementations of the same concept) and correctness edge cases
 (races, silent failures, multisite pitfalls, security). A reviewer who
 already knows the design rationale tends to unconsciously accept it; a

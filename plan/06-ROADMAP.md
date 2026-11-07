@@ -1,25 +1,25 @@
 # Roadmap
 
-Eight phases. Each one produces something you can actually click on and
-see working before moving to the next.
+Eight phases, all built. Each one produced something you could click on
+and see working before moving to the next. Later phases sometimes
+changed what an earlier one delivered; where that happened, the current
+behavior is in `04-UPLOAD-AND-QUEUE-FLOW.md` and `05-ADMIN-UI.md`, and
+the phase below says so in one line.
 
 ## Phase 1 — Foundation + connection
 
 - Plugin scaffold, Composer autoload, activation/migrations for the
-  four tables.
+  four Phase 1 tables.
 - DigitalOcean Spaces client wrapper (connect, put, head, delete).
 - Network Settings screen: credentials form, bucket mode choice
-  (shared vs. dedicated) with at least one real bucket name entered,
-  delivery domain field(s) (defaulted to the DigitalOcean-provided
-  domain, overridable), the "delete from bucket on attachment delete"
-  checkbox (setting only — the hook itself is wired in Phase 2), and
-  **Test Connection**.
+  (shared vs. dedicated) with a real bucket name, delivery domain
+  field(s) (defaulted to the DigitalOcean-provided domain, overridable),
+  the "delete from bucket on attachment delete" checkbox (setting only;
+  the hook came in Phase 2), and **Test Connection**.
 
-Bucket configuration has to exist this early because Test Connection
-and Phase 2's single-file push both need a real bucket to point at —
-it can't wait until Phase 5. Phase 5 is where the *full* per-site
-bucket list gets exercised across many real sites, not where the
-concept is introduced.
+Bucket configuration came this early because Test Connection and
+Phase 2's single-file push both need a real bucket. Phase 5 is where
+the full per-site bucket list was exercised across many sites.
 
 Exit condition: a network admin can enter DO Spaces credentials,
 choose a bucket mode, name a real bucket, hit Test Connection, and get
@@ -30,39 +30,26 @@ a real pass/fail against that actual bucket. No media handling yet.
 - `PushAttachmentService`: build the file list for one attachment from
   WordPress's own metadata, upload original + derivatives, verify
   each, mark the Media Object offloaded.
-- Manual trigger only (a "Push this file" action on one attachment) —
-  no queue, no cron yet, just prove the core loop is correct and safe.
+- Manual trigger only (a "Push to bucket" action on one attachment),
+  no queue or cron yet.
 - Local retention rule enforced (no deletion before verification).
 - Serving files from the bucket once the local copy is gone: filters
-  on `wp_get_attachment_url()` and the derivative/srcset URL functions
-  so an attachment whose local files were removed under "remove after
-  verified" still displays correctly, computed from the stored object
-  key + delivery domain at render time (`03-MULTISITE-AND-STORAGE.md`
-  §5) — added to Phase 2 because shipping local-file deletion without
-  this would break image display the moment retention removes a file.
-  See `plan/07-OPEN-QUESTIONS.md` #12.
-- `delete_attachment` hook wired to the network setting from Phase 1:
-  respects `delete_remote_on_attachment_delete`, off by default.
-- A **Bulk Actions** entry ("Push to bucket") in the Media Library
-  list table, alongside the per-attachment row action — select several
-  attachments and push them in one request. Still synchronous, still
-  no queue: this loops the same `PushAttachmentService::push()` call
-  over the selected IDs in a single page load, so a very large
-  selection can time out. That's an accepted, explicitly-known limit
-  of Phase 2, not a bug — Phase 3's queue and Phase 4's "push existing
-  media" progress popup are the safe way to push a whole library at
-  once. See `plan/07-OPEN-QUESTIONS.md` #18.
-- **Status display** for the current offload state — plain-language
-  (Not yet pushed / Offloaded / Failed: *reason*), read from the
-  already-existing, already-populated `network_media_objects.status`
-  row. Shown in three places: a column in the Media Library list view,
-  and (via the same underlying WordPress mechanism —
-  `attachment_fields_to_edit`) the Grid view attachment details popup
-  and the single attachment edit screen. Those last two also get the
-  "Push to bucket" button they were missing. This is a display concern
-  over data Phase 2 already produces, not a processing concern — it
-  doesn't need Phase 3's queue to exist first. See
-  `plan/07-OPEN-QUESTIONS.md` #19.
+  on `wp_get_attachment_url()` and the derivative/srcset URL functions,
+  computed from the stored object key + delivery domain
+  (`03-MULTISITE-AND-STORAGE.md` §5). Part of Phase 2 because shipping
+  local-file deletion without it would break image display. See
+  `plan/07-OPEN-QUESTIONS.md` #12.
+- `delete_attachment` hook wired to the Phase 1 setting
+  (`delete_remote_on_attachment_delete`, off by default).
+- A Media Library **Bulk Actions** "Push to bucket" entry. Delivered
+  as a synchronous loop with a known timeout risk on large selections;
+  it now queues through the shared popup instead (`05-ADMIN-UI.md` §4,
+  `plan/07-OPEN-QUESTIONS.md` #18 and #33).
+- **Status display** (Not yet pushed / Offloaded / Failed: *reason*),
+  read from `network_media_objects.status`, in the List view column,
+  the Grid view attachment details popup and the single attachment edit
+  screen (the last two via `attachment_fields_to_edit`, which also got
+  the "Push to bucket" button). See `plan/07-OPEN-QUESTIONS.md` #19.
 
 Exit condition: one real attachment on one real site can be pushed,
 verified, and (if retention says so) has its local copy safely
@@ -76,18 +63,13 @@ with every safety rule from `02-SAFETY.md` holding.
 - New WordPress uploads automatically enqueue and process in the
   background.
 - Retries are instant (no backoff delay) up to a configurable attempt
-  limit — decided directly rather than a default, see
-  `plan/07-OPEN-QUESTIONS.md` #21.
-- The status display Phase 2 already built starts reflecting real
-  `queued` / `pushing` states as jobs actually move through the
-  queue, instead of only ever showing the instantaneous end result of
-  a synchronous Phase 2 push. No separate `verifying` state — see
-  `plan/07-OPEN-QUESTIONS.md` #21 for why.
+  limit. See `plan/07-OPEN-QUESTIONS.md` #21.
+- The status display shows real `Queued` / `Pushing…` states as jobs
+  move through the queue. No separate `verifying` state (#21).
 - A queue-health admin notice for network admins when jobs have been
-  waiting past a threshold without being picked up — WordPress's own
-  cron only fires on a site visit, so this doesn't fix that on a truly
-  quiet network, it just makes sure the condition is never silently
-  invisible. See `plan/07-OPEN-QUESTIONS.md` #22.
+  waiting past a threshold. It doesn't make cron fire on a quiet
+  network; it makes sure the condition is never invisible. See
+  `plan/07-OPEN-QUESTIONS.md` #22.
 
 Exit condition: uploading a file on any site results in it becoming
 "Offloaded" on its own, survives a cron/worker restart, and a retried
@@ -97,7 +79,7 @@ job never duplicates or corrupts anything.
 
 - Per-site "Network Media Offload" screen: status summary, retention
   choice, on/off toggle.
-- "Push existing media" button: confirmation dialog, job creation,
+- "Push existing media" button: review table, job creation,
   AJAX-driven progress popup that survives the popup/tab being closed
   and resumes on reopen, Stop button that actually cancels remaining
   work, failed-file retry.
@@ -133,40 +115,32 @@ list without violating any rule in `02-SAFETY.md`.
 
 ## Phase 6 — Reconciliation and recovery
 
-Real usage after Phase 5 surfaced a gap this plan originally ruled
-out on purpose (`00-OVERVIEW.md`'s original scope list): nothing
-detects or recovers from a file disappearing from either side
-*outside* this plugin's own control — a bucket object deleted directly
-through the DigitalOcean dashboard, a local file deleted by something
-else on the server, or both at once. See `07-OPEN-QUESTIONS.md` #45
-for why this moved from "deliberately out of scope" to its own phase
-instead of staying excluded.
+Real usage after Phase 5 showed nothing detected or recovered from a
+file disappearing from either side outside the plugin's control (a
+bucket object deleted in the DigitalOcean dashboard, a local file
+deleted by something else, or both). See `07-OPEN-QUESTIONS.md` #45.
 
-- Attachment deletion's remote cleanup (`04-UPLOAD-AND-QUEUE-FLOW.md`
-  §6) moves from a synchronous bucket call inside the `delete_attachment`
-  hook to a queued `delete_remote_files` job, giving it the same
-  attempt-limited retry every other job type already has. A failed
-  cleanup surfaces in the per-site "Needs attention" section with its
-  own **Retry delete** action, instead of being recorded somewhere no
-  screen ever reads again. See `07-OPEN-QUESTIONS.md` #46.
-- **Audit this site**: an on-demand, per-site action checking every
-  offloaded attachment's main file against local disk and the bucket,
-  correcting `has_local_copy` where nothing's actually broken, and
-  surfacing a manual action (push again, or remove the attachment) for
-  the two cases that are. See `04-UPLOAD-AND-QUEUE-FLOW.md` §7 and
+- Attachment deletion's remote cleanup moved from a synchronous call
+  in the `delete_attachment` hook to a queued `delete_remote_files`
+  job with the usual attempt-limited retry. A failed cleanup shows in
+  "Needs attention" with **Retry delete**. See
+  `04-UPLOAD-AND-QUEUE-FLOW.md` §6 and `07-OPEN-QUESTIONS.md` #46.
+- **Audit this site**: an on-demand, per-site check of offloaded
+  attachments against local disk and the bucket (delivered for the
+  main file only; Phase 7 completion widened it to every file). See
+  `04-UPLOAD-AND-QUEUE-FLOW.md` §7 and `07-OPEN-QUESTIONS.md` #47.
+- **Pull media back to server**: restores any file verified in the
+  bucket but missing locally, never touching the bucket copy. See
   `07-OPEN-QUESTIONS.md` #47.
-- **Pull media back to server**: the reverse of "push existing media"
-  — restores any file verified in the bucket but missing locally,
-  never touching the bucket copy. See `07-OPEN-QUESTIONS.md` #47.
 - **Regenerate missing derivatives**: for an attachment with a local
-  original, restores (preferred, from a verified bucket copy) or
-  regenerates (via WordPress's own image-sizing, as a fallback) any
-  derivative size missing on disk. See `07-OPEN-QUESTIONS.md` #48.
+  original, restores (from a verified bucket copy) or regenerates (via
+  WordPress's own image-sizing) any missing size. See
+  `07-OPEN-QUESTIONS.md` #48.
 
-All four reuse the existing queue (`network_media_jobs`,
-`JobDispatcher`) and the existing review-table-then-progress-popup
-component (`BatchJobRunner`, `assets/admin-bulk-action-popup.js`) — no
-new UI pattern, no new background-processing mechanism, no new tables.
+All four reuse the existing queue and the shared
+review-table-then-progress-popup (`BatchJobRunner`,
+`assets/admin-bulk-action-popup.js`): no new UI pattern, no new
+background mechanism, no new tables.
 
 Exit condition: a site admin can run an audit and get an honest,
 plain-language account of every offloaded attachment's actual state
@@ -177,68 +151,36 @@ everywhere) is named as such rather than silently left showing
 
 ## Phase 7 — Backup and point-in-time recovery
 
-Raised directly: once retention removes a local file, that file has
-exactly one copy anywhere — the bucket. The live site's own server
-backup covers local disk and the database, not the bucket, so there is
-currently no way to restore a past state of offloaded media the way a
-server backup already restores everything else. See
-`07-OPEN-QUESTIONS.md` #53 for the full design reasoning, including why
-this is a plugin feature rather than external infrastructure (rclone
-and S3 versioning were both considered and rejected for that reason),
-and why bucket versioning alone doesn't solve "restore to yesterday."
+Once retention removes a local file, the bucket holds the only copy,
+and the site's own server backup doesn't cover the bucket. See
+`07-OPEN-QUESTIONS.md` #53 for the design reasoning, including why this
+is a plugin feature rather than rclone or bucket versioning. Current
+behavior: `04-UPLOAD-AND-QUEUE-FLOW.md` §8 and `05-ADMIN-UI.md` §2.
 
-- A new network-wide **Backup** section (network settings only, same
-  reasoning as credentials/bucket mode): a backup bucket name, a
-  retention period in days (default 30), and an optional scheduled
-  hour.
-- `SpacesClient` gains `copy()` (a server-side `CopyObject` call;
-  nothing routes through the WordPress server), plus `listFolders()`
-  and `deletePrefix()` for retention pruning.
-- A file leaving use (a superseded revision, or a deleted attachment's
-  files with "also delete from the bucket" on) is no longer deleted
-  from the bucket directly — but only once backup is actually
-  configured. With backup off, nothing changes: the file is deleted
-  exactly as it is today. With backup on, it's marked `obsolete` (a
-  status already named in the schema, never previously set) instead,
-  and left alone until the next sweep backs it up and deletes it as one
-  step — "replace before delete" satisfied by the sweep being what
-  performs the delete, not by rushing the backup ahead of a schedule.
-  One trigger, not an immediate one plus a scheduled one.
-- A newly-verified file is mirrored (not archived) by the same sweep,
-  tracked by a new `backed_up_at` column so an unchanged file is never
-  re-copied on a later sweep.
-- The sweep itself — scheduled at the configured hour, or triggered by
-  a **"Back up now"** button — queries `network_media_object_files`
-  directly for what needs backing up, the same shape "Process queue
-  now" already uses (`QueueDrainService`), not a new job type. The
-  button only appears when no schedule is configured; a configured
-  schedule is trusted on its own, unlike the queue's own always-visible
-  button.
-- Backup bucket layout: one shared bucket, namespaced per source bucket
-  (`<backup-bucket>/<source-bucket>/current/...` and
-  `.../archive/<date>/<row id>/...` for whatever `current/` held before being
-  replaced or removed) — the dated-snapshot shape a restore applies
-  against, built natively instead of via an external sync tool.
-- Retention pruning of old dated archive folders is bucket-wide
-  maintenance, not a per-attachment job — it runs directly from the
-  same sweep, the same way `reclaimStaleLocks()` and
-  `SiteDeletedSubscriber` already do maintenance outside the job queue
-  where the work isn't about one media object.
-- A real restore UI: a new `network_media_backup_runs` table (one row
-  per sweep, scheduled or manual) feeds a review-table-style popup —
-  pick one bucket, then any past run (not only the most recent), by
-  date, name, note, and file counts. Restoring to an older run costs
-  the same two queries as restoring to a recent one, since each file's
-  own revision history already records exactly when it was live —
-  nothing needs replaying day by day. The bucket restore must run
-  before the site's database restore, since this plugin's records live
-  in that database.
+Delivered:
 
-No WP-CLI command — confirmed this plugin has none anywhere, and
-deliberately so (`NetworkSettingsController`'s own "Process queue now"
-button exists for exactly this reason). A manual button plus a
-configurable schedule, not a command line, consistent with everything
-else here.
+- A network-wide **Backup** section: backup bucket name, retention in
+  days (default 30), optional daily hour.
+- `SpacesClient::copy()` (server-side `CopyObject`), plus
+  `listFolders()` and `deletePrefix()` for retention pruning.
+- With backup configured, a file leaving use (superseded revision, or
+  a deleted attachment's files) is marked `obsolete` and left for the
+  next sweep, which archives it and then deletes it. With backup off,
+  nothing changed.
+- Newly verified files are mirrored by the same sweep, tracked by a
+  new `backed_up_at` column.
+- One sweep, scheduled or **Back up now** (shown only with no
+  schedule), on the `QueueDrainService` start/tick/stop shape rather
+  than a job type. Retention pruning runs inside the sweep.
+- Backup bucket layout: `<backup-bucket>/<source-bucket>/current/...`
+  and `.../archive/<date>/<row id>/...`.
+- Restore: a `network_media_backup_runs` table (one row per sweep)
+  feeds an on-page picker of one bucket and any run in the retention
+  window. The bucket restore must run before the site's database
+  restore, since this plugin's records live in that database.
+
+No WP-CLI command, consistent with the rest of the plugin: a button
+plus a schedule.
 
 Exit condition: a network admin can configure a backup bucket, a
 retention period, and an optional schedule; see newly-pushed media get
@@ -252,18 +194,17 @@ point in time, run after it.
 
 ### Phase 7 completion: recovery from backup (built)
 
-The built Phase 7 can only undo removals the plugin made itself. A file
-lost from the live bucket outside the plugin, with no local copy, is
-still marked Missing even though the backup holds it. Full design in
-`12-STAGING-AND-DISASTER-RECOVERY.md` Part A. Ships as its own commit,
-before Phase 8.
+Phase 7 as first built could only undo removals the plugin made
+itself; a file lost from the live bucket outside the plugin, with no
+local copy, stayed Missing even when the backup held it. Full design in
+`12-STAGING-AND-DISASTER-RECOVERY.md` Part A.
 
-- The audit checks every current-revision file (not only the main file)
-  by size and ETag. It confirms the bucket is reachable before treating
-  a 404 as missing, and re-checks attachments already marked missing.
-- A file missing from the live bucket with no local copy is copied back
-  from `current/` or, failing that, from any `archive/` folder within
-  retention, verified by ETag, and only into an empty key.
+- The audit checks every current-revision file by ETag, confirms the
+  bucket is reachable before treating a 404 as missing, and re-checks
+  attachments already marked missing.
+- A file missing from the live bucket is copied back from `current/`
+  or any `archive/` folder within retention (verified by ETag, only
+  into an empty key), or else uploaded again from this server's copy.
 - A different file at a key is never overwritten automatically. It is
   reported, with a confirmed per-attachment **Restore from backup**.
 - **Audit all sites using this bucket** on the network screen, which is
@@ -284,16 +225,15 @@ acts for.
 ## Phase 8 — Install ownership: staging copies and older databases (built)
 
 Built 2026-10-30; see `12-STAGING-AND-DISASTER-RECOVERY.md` B10 for
-where the build differed from this plan. The exit condition below is
-covered by `tests/Integration/ownership-e2e.php` and the browser test
+where the build differed from the plan. The exit condition is covered
+by `tests/Integration/ownership-e2e.php` and the browser test
 (`tests/Browser/`).
 
-A copy of the database (staging from any host or tool, a backup plugin
-import, a LocalWP pull) carries the
-credentials and bucket settings, so today it can push, delete, back up
-and restore against the live buckets. Live itself, after its database is
-replaced by an older one (a staging push, a server backup restore), acts
-on records that no longer match the bucket. Full design in
+Before this phase, a copy of the database (staging, a backup plugin
+import, a LocalWP pull) carried the credentials and bucket settings and
+could push, delete, back up and restore against the live buckets. Live
+itself, after its database was replaced by an older one, acted on
+records that no longer matched the bucket. Full design in
 `12-STAGING-AND-DISASTER-RECOVERY.md` Part B. See
 `07-OPEN-QUESTIONS.md` #55.
 

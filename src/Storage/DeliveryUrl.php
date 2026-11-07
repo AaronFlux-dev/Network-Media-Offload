@@ -9,9 +9,10 @@ if (! defined('ABSPATH')) {
 }
 
 /**
- * The public URL for an object key — computed at render time, never
- * stored, so changing a delivery domain later needs no migration of
- * existing rows. See plan/03-MULTISITE-AND-STORAGE.md §5.
+ * The public URL for an object key, computed at render time. Callers
+ * pass the bucket and delivery domain pinned on the file row at push
+ * time, so changing a delivery domain only affects files pushed after
+ * the change. See plan/03-MULTISITE-AND-STORAGE.md §5.
  */
 final class DeliveryUrl
 {

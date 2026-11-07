@@ -3,9 +3,7 @@
 ## 1. Layering
 
 A basic separation so business rules don't end up duplicated between
-the cron processor and the AJAX handler — this is the one
-architectural discipline worth keeping even in a small plugin, because
-it's cheap to keep and expensive to skip:
+the cron processor and the AJAX handler:
 
 ```text
 WordPress (hooks, admin screens, cron)
@@ -25,12 +23,13 @@ network-media-offload/
 ├── composer.json
 ├── src/
 │   ├── Services/          (the actual use-case logic, one class per action)
-│   ├── Storage/           (DigitalOcean Spaces client wrapper)
-│   ├── Persistence/       (DB access, migrations, repositories)
-│   ├── Queue/             (job table + cron processor)
-│   ├── Admin/             (network settings screen, per-site screen)
-│   └── Support/           (shared helpers, plugin identity)
+│   ├── Storage/           (DigitalOcean Spaces client wrapper, ownership marker, write guard)
+│   ├── Persistence/       (tables, schema migrations, repositories)
+│   ├── Queue/             (cron job dispatcher, retry policy)
+│   ├── Admin/             (network and per-site screens, Media Library integration, notices)
+│   └── Support/           (shared helpers, plugin bootstrap)
 ├── assets/
+├── scripts/               (WP-CLI repair scripts, see 08-WORKING-RULES.md §4)
 ├── tests/
 └── uninstall.php
 ```
@@ -43,14 +42,24 @@ click.** There is no second copy of "how to push a file" hiding in an
 AJAX handler. The AJAX handler and the cron processor both just call
 `PushAttachmentService::push($blog_id, $attachment_id)`.
 
-This isn't extra ceremony — it's what prevents the bulk-push button
-and the automatic-new-upload path from silently behaving differently
-in a way nobody notices until it causes a data problem.
+This is what prevents the bulk-push button and the automatic
+new-upload path from silently behaving differently in a way nobody
+notices until it causes a data problem.
 
 ## 3. Database tables
 
-Five tables (four, plus Phase 7's `network_media_backup_runs` in §6).
-Not eight.
+Seven tables, all network-wide: they use `$wpdb->base_prefix` and exist
+once per network, with `blog_id` as a column where needed
+(`Persistence\Tables`). The five below, plus Phase 7's
+`network_media_backup_runs` (§6) and Phase 8's
+`network_media_bucket_state` (§7).
+
+`Schema::migrate()` creates and upgrades them with `dbDelta()`, then
+runs its one-time `backfill*`/`migrate*` methods. `Schema::maybeMigrate()`
+runs on every load and calls `migrate()` whenever the
+`network_media_offload_db_version` network option differs from
+`Schema::DB_VERSION` (currently 1.10.0), so a schema change needs no
+manual step.
 
 ### `network_media_network_settings` (one row, network-wide)
 
@@ -58,6 +67,7 @@ Set only by the network (super) admin.
 
 ```text
 id
+singleton                (always 1; its UNIQUE KEY keeps the table to one row)
 provider                 (fixed: 'digitalocean_spaces' for now)
 region                   (short code, e.g. 'nyc3' — the API endpoint is
                           derived from this: 'https://{region}.digitaloceanspaces.com')
@@ -67,13 +77,20 @@ bucket_mode                ('shared' | 'dedicated')
 shared_bucket_name         (used when bucket_mode = 'shared')
 shared_delivery_domain      (nullable; used when bucket_mode = 'shared')
 delete_remote_on_attachment_delete   (bool, default: false)
+remove_data_on_uninstall   (bool, default: false)
 updated_at
 ```
+
+Phase 7 and Phase 8 columns are in §6 and §7.
 
 `delete_remote_on_attachment_delete` controls whether deleting a
 WordPress attachment also deletes its verified files from the bucket.
 Network-wide, not per-site — see `04-UPLOAD-AND-QUEUE-FLOW.md` §6 and
 `05-ADMIN-UI.md` §2 for the behavior and UI.
+
+`remove_data_on_uninstall` controls whether `uninstall.php` drops the
+plugin's tables and network options. Off means deleting the plugin
+leaves its data in place. See `07-OPEN-QUESTIONS.md` #9.
 
 `shared_delivery_domain` controls what domain public file URLs are
 built from in shared-bucket mode. `null` means "use the DigitalOcean-
@@ -113,7 +130,7 @@ id
 blog_id
 attachment_id
 current_revision
-status                   (local_only | queued | pushing | verifying | offloaded | failed | deleted_locally | missing)
+status                   (local_only | queued | pushing | offloaded | failed | deleted_locally | missing)
 created_at
 updated_at
 offloaded_at
@@ -125,17 +142,20 @@ has_local_copy          (nullable bool; only meaningful once status = offloaded 
 
 Unique on `(blog_id, attachment_id)`.
 
+`deleted_locally` means the WordPress attachment was deleted. The row
+is kept; one still carrying `last_error_code = 'remote_delete_failed'`
+shows in the site's "Needs attention" list. See
+`04-UPLOAD-AND-QUEUE-FLOW.md` §6.
+
 `has_local_copy` is a stored, not live, answer to "does the local
-original still exist" — set for free at push time (retention removed
-it or didn't), corrected by a real `file_exists()` check only when an
-admin views that one attachment individually, and never re-scanned
-for list-view rendering or the status filter. Backing a "Free local
-disk space" button and Bulk Actions entry that retroactively remove
-local copies retention alone can't reach (a policy switch only
-affects pushes from that point on). Phase 6's per-site audit is the
-other place this column gets corrected — across every offloaded
-attachment on the site at once, on demand, not only when an admin
-opens one attachment individually. See `07-OPEN-QUESTIONS.md` #47.
+original still exist". It is set at push time (retention removed the
+file or didn't), corrected by a real `file_exists()` check when an
+admin views that one attachment (`LocalCopyReconciler`) and by Phase
+6's per-site audit, and never re-scanned for list-view rendering or
+the status filter. It backs the "Free local disk space" button and
+Bulk Actions entry, which remove local copies that retention alone
+can't reach (a policy switch only affects pushes from then on). See
+`07-OPEN-QUESTIONS.md` #36 and #47.
 
 `missing` (Phase 6) means the audit checked this attachment's main
 file against both the local disk and the bucket and found it in
@@ -153,17 +173,28 @@ media_object_id
 revision
 relative_local_path
 object_key
+bucket_name              (the bucket this file was pushed to)
+delivery_domain          (nullable; the delivery domain in effect when it was pushed)
 file_role                (original | derivative)
 mime_type
 expected_size
 remote_size
 etag
 checksum
-status                   (pending | uploading | verifying | verified | failed | obsolete | missing | deleted)
+status                   (pending | uploading | verified | failed | obsolete | missing | deleted)
 verified_at
 created_at
 updated_at
 ```
+
+Phase 7 columns (`backed_up_at`, `archived_at`) and the `status` index
+are in §6.
+
+`bucket_name` and `delivery_domain` are pinned per file at push time.
+`AttachmentUrlResolver` builds a file's URL from these, not from the
+current settings, so changing bucket mode, a bucket name or a delivery
+domain never repoints a file that's already offloaded. See
+`03-MULTISITE-AND-STORAGE.md` §3 and §5.
 
 ### `network_media_jobs` (queue)
 
@@ -192,8 +223,8 @@ its bucket object identify each other without these tables — see
 `07-OPEN-QUESTIONS.md` #34 for why:
 
 - **On the bucket object**: `x-amz-meta-attachment-id` /
-  `x-amz-meta-blog-id`, set on every push from here on. Forward-only,
-  not backfilled onto anything already uploaded.
+  `x-amz-meta-blog-id`, set on every upload. Not backfilled onto
+  objects uploaded before this was added.
 - **On the WordPress attachment**: `_network_media_offload_location`
   postmeta (`OffloadLocationMeta`) — JSON-encoded bucket name/object
   key/delivery domain for the original file only. Set on every push,
@@ -211,19 +242,17 @@ its bucket object identify each other without these tables — see
 - **No manifest table.** The "what files should this attachment have"
   question is answered by reading WordPress's own attachment metadata
   at push time — no separate stored artifact needed.
-- **No Operation / Operation Target tables.** Bulk progress is
-  computed by counting `network_media_objects` rows by status for the
-  site in question. A formal "operation" abstraction is overkill for
-  one bulk action (push existing media).
+- **No Operation / Operation Target tables.** A running bulk action
+  keeps its list of attachment or job IDs in run state (§8), and its
+  progress is counted from those `network_media_objects` and
+  `network_media_jobs` rows (`BatchJobRunner`).
 - **One job type per distinct kind of background work, not a split
   for every sub-step of one kind.** `push_attachment` does upload +
-  verify as a single job — splitting those two into separate job types
-  adds a generality this plugin doesn't need. `remove_local_copy`
-  (Phase 5's retroactive cleanup) and Phase 6's `delete_remote_files`,
-  `audit_attachment`, `pull_attachment`, and `regenerate_derivatives`
-  are each a genuinely different operation against a genuinely
-  different target, not a finer-grained slice of pushing — that's why
-  each gets its own `job_type` rather than overloading
+  verify as a single job. `remove_local_copy` (Phase 5's retroactive
+  cleanup) and Phase 6's `delete_remote_files`, `audit_attachment`,
+  `pull_attachment`, and `regenerate_derivatives` are each a different
+  operation against a different target, not a finer-grained slice of
+  pushing, so each gets its own `job_type` rather than overloading
   `push_attachment` with a mode flag. All of them run through the same
   `network_media_jobs` table and `JobDispatcher`, per §2's "one real
   implementation" rule — a new job type is cheap precisely because it
@@ -239,12 +268,11 @@ No new tables. Reconciliation and recovery reuse the existing
 shape end to end — see `07-OPEN-QUESTIONS.md` #45–#48 for the full
 reasoning behind each piece below.
 
-- **`Storage\SpacesClient::get()`** — a new method alongside the
-  existing `put()`/`head()`/`delete()`, downloading one object to a
-  local path. The only new infrastructure Phase 6 needs; everything
-  else (which file goes where, what counts as verified, how a batch
-  shows progress) is existing `Persistence`/`Queue`/`Services` code.
-- **No new column for "audited at" or similar.** The audit is
+- **`Storage\SpacesClient::get()`** downloads one object to a local
+  path. It is the only infrastructure Phase 6 added; everything else
+  (which file goes where, what counts as verified, how a batch shows
+  progress) is existing `Persistence`/`Queue`/`Services` code.
+- **No column for "audited at" or similar.** The audit is
   on-demand and deliberately does not scope itself to attachments
   touched since a last run (`07-OPEN-QUESTIONS.md` #47) — there is
   nothing to compare against, so there is nothing to store.
@@ -259,10 +287,9 @@ reasoning behind each piece below.
 ## 6. Phase 7 additions
 
 One new table, five new columns, no new job type — see
-`07-OPEN-QUESTIONS.md` #53 for the full reasoning, including why an
-earlier "immediate job for a superseded file" idea was dropped in favor
-of everything going through one sweep, and why restoring to any past
-point turned out to be no harder than restoring to the most recent one.
+`07-OPEN-QUESTIONS.md` #53 for the full reasoning, including why
+restoring to any past point is no harder than restoring to the most
+recent one.
 
 - **`network_media_network_settings` gains three columns**:
   `backup_bucket_name`, `backup_retention_days` (default 30),
@@ -278,9 +305,9 @@ point turned out to be no harder than restoring to the most recent one.
   was deleted), not yet backed up, not yet safe to delete from the
   live bucket." Both removal paths go through one method,
   `DeleteRemoteFilesService::removeFromLiveBucket()`: with backup on it
-  marks files `obsolete`; with backup off it deletes them immediately,
-  exactly as before Phase 7. Also gains a plain `KEY status` index,
-  since the sweep queries by status network-wide.
+  marks files `obsolete`; with backup off it deletes them immediately.
+  Also gains a plain `KEY status` index, since the sweep queries by
+  status network-wide.
 - **`network_media_object_files` gains two columns, `backed_up_at` and
   `archived_at`** (both nullable datetime). `backed_up_at` is set the
   moment a verified file's current revision is mirrored into the backup
@@ -291,21 +318,22 @@ point turned out to be no harder than restoring to the most recent one.
   later restore uses to know exactly which `archive/<date>/` folder
   holds that row's bytes. Both are the same "known for free the moment
   it happens" shape as `verified_at`.
-- **No new job type, and `network_media_jobs` isn't used by this
-  feature at all.** Once a superseded file waits for the same sweep
-  instead of an immediate job, there's no longer a per-event trigger
-  to queue — the sweep itself just queries
+- **No new job type; the sweep's own work doesn't use
+  `network_media_jobs`.** The sweep queries
   `status = 'obsolete'`/`backed_up_at IS NULL` directly on each tick,
-  the same shape `QueueDrainService` already uses against
-  `network_media_jobs` for "Process queue now" (drive the dispatcher in
-  a loop; no new rows created). A row that fails to copy simply isn't
-  updated and gets retried by the next tick's same query — no
-  attempt-counting needed.
+  the same shape `QueueDrainService` uses for "Process queue now"
+  (drive a loop; no new rows created). A row that fails to copy simply
+  isn't updated and gets retried by the next tick's same query — no
+  attempt-counting needed. The one exception: once the sweep has
+  mirrored every current file of an attachment on a "remove after
+  verified" site, it queues the existing `remove_local_copy` job for it
+  (`12-STAGING-AND-DISASTER-RECOVERY.md` A6).
 - **New table: `network_media_backup_runs`** — one row per sweep
   execution (scheduled or manual): `id`, `started_at`, `completed_at`,
   `triggered_by` ('scheduled' | 'manual'), `name`, `note` (nullable),
   `files_mirrored`, `files_archived`, `files_failed`, `status`
-  ('running' | 'completed' | 'completed_with_errors'), and `active`.
+  ('running' | 'completed' | 'completed_with_errors'),
+  `backup_bucket_name` (see below), and `active`.
   This is what the restore screen reads — picking a point in time to
   restore to needs a real catalog, not a live bucket-folder listing on
   every page load, the same "don't rescan external state to render a
@@ -320,8 +348,9 @@ point turned out to be no harder than restoring to the most recent one.
   past instant per file — see `07-OPEN-QUESTIONS.md` #53 for the two
   queries this reduces to (what to remove, what to bring back).
 - **`Storage\SpacesClient` gains `copy()`, `listFolders()`, and
-  `deletePrefix()`**, plus a `forBucket()` factory replacing the same
-  five-argument construction previously repeated in six services.
+  `deletePrefix()`**, plus a `forBucket()` factory that builds a client
+  for one bucket from the saved settings (`TestConnectionService`
+  builds its own, since it tests unsaved form values).
   `copy()` is a single server-side `CopyObject` (never the SDK's
   multipart-capable `copy()` helper, which would change the ETag the
   copy is verified against); the bytes move bucket-to-bucket on
@@ -343,8 +372,8 @@ point turned out to be no harder than restoring to the most recent one.
 run's archive copies went to. Restore only offers runs made with the
 current backup bucket. See `12-STAGING-AND-DISASTER-RECOVERY.md` A8.
 A network option, `network_media_offload_backup_history_reset_at`,
-records when the backup bucket was last found emptied. Restore points
-before it aren't offered.
+records, per backup bucket, when that bucket was last found emptied.
+Restore points made with that bucket before then aren't offered.
 
 ## 7. Phase 8: install ownership (database version 1.10.0)
 
@@ -366,3 +395,44 @@ Design in `12-STAGING-AND-DISASTER-RECOVERY.md` Part B; as built in B10.
   sequence, last write time, UTC).
 - **Hourly cron** `network_media_offload_owner_check` reads every
   marker and records what it says. It never writes to a bucket.
+
+## 8. Options, run state and cron
+
+Network options (stored in `sitemeta`):
+
+- `network_media_offload_db_version`: the schema version (§3).
+- `network_media_offload_secret_key`: the key `Support\Secrets` uses
+  to encrypt the stored access and secret keys (AES-256-GCM).
+- `network_media_offload_backup_history_reset_at`: per backup bucket
+  (§6).
+- `network_media_offload_run_*`: run state (`Support\RunState`). A
+  running batch, audit, restore, queue drain or backup keeps its
+  progress between requests in a network option with its own expiry,
+  read and written like a site transient. Not a real transient: with a
+  persistent object cache a transient lives only in the cache, and a
+  cache flush mid-run would lose the progress.
+
+Transients are used only for things that can be lost safely: the
+5-minute result message shown after a network settings save or an
+ownership action, and a per-site 5-minute cache of the "push existing
+media" preview. A per-site option,
+`network_media_offload_show_onboarding_notice`, is set when a new site
+is created and shows its admins a one-time setup notice
+(`Admin\NewSiteNotice`).
+
+The backup sweep, a restore, and ownership marker writes each take a
+MySQL named lock (`Support\NamedLock`, `GET_LOCK`) so two requests
+can't run them at once.
+
+Cron hooks (registered in `Support\Plugin`, cleared on deactivation):
+
+- `network_media_offload_dispatch_queue`: runs `JobDispatcher` every 5
+  minutes (custom `network_media_offload_five_minutes` schedule).
+- `network_media_offload_backup_sweep`: the Phase 7 backup sweep, same
+  5-minute schedule, as its own hook so a long backup never takes the
+  queue dispatcher's time.
+- `network_media_offload_owner_check`: hourly, §7.
+
+`uninstall.php`, when `remove_data_on_uninstall` is on, drops all seven
+tables and deletes the db version, secret key, backup history reset
+and run state options.

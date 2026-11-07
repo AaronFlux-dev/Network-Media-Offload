@@ -6,7 +6,7 @@
 super admin only):
 
 - DigitalOcean Spaces access key / secret key.
-- Endpoint / region.
+- Region (the API endpoint is derived from it).
 - Bucket mode: **Shared bucket** or **Dedicated bucket per site**.
 - If shared: the one bucket name; each site's files are kept under
   that site's fixed `sites/{blog_id}/uploads/{relative_path}` key
@@ -14,13 +14,18 @@ super admin only):
 - If dedicated: a list of every site on the network with a bucket
   name field for each (blank = not yet configured, offloading stays
   off for that site until it's set).
+- Delivery domain per bucket (§5).
 - Backup bucket name, retention period, and scheduled hour (Phase 7 —
   see `06-ROADMAP.md` Phase 7 and `07-OPEN-QUESTIONS.md` #53). One
   shared backup bucket for the whole network, same reasoning as
   everything else on this list: one decision, not one per site.
 
-Site admins cannot see or change credentials, bucket names, or bucket
-mode. This was your explicit call — one centralized point of control
+The full screen, including the remaining network-wide options, is in
+`05-ADMIN-UI.md` §2.
+
+Site admins cannot see credentials, and cannot change bucket names or
+bucket mode (their screen shows their bucket read-only). This was your
+explicit call — one centralized point of control
 for where data actually goes and what can access it.
 
 **Per-Site Settings** (each site's own Admin → Media → Network Media
@@ -36,8 +41,10 @@ Offload):
 - Serving toggle: rewrite embedded `/wp-content/uploads/` links in
   public rendered content after local files are removed; the scan does
   not run in admin, AJAX, REST, or Elementor editor/preview contexts.
-- Status of this site's media (counts by state) and the "push
-  existing media" action (see `04-UPLOAD-AND-QUEUE-FLOW.md`).
+- Status of this site's media (counts by state), the "push existing
+  media" action (see `04-UPLOAD-AND-QUEUE-FLOW.md`), and the cleanup,
+  audit, recovery and restore actions described in `05-ADMIN-UI.md`
+  §3.
 
 ## 2. Bucket mode details
 
@@ -61,19 +68,17 @@ Site 7  → bucket "clientname-media"       → uploads/2026/08/photo.jpg
 Site 12 → bucket "clientname-media-two"   → uploads/2026/08/photo.jpg
 ```
 
-Confirmed: one DigitalOcean account, one credential set, used against
-whichever bucket a given file belongs in. Shared mode keeps every
-site's files in one bucket, separated by per-site folder. Dedicated
-mode gives each site its own bucket, same account/credentials
-underneath. This is exactly what the network admin's bucket-mode
-choice in `05-ADMIN-UI.md` §2 controls.
+Both modes use one DigitalOcean account and one credential set. The
+choice is the network admin's bucket-mode setting (`05-ADMIN-UI.md`
+§2).
 
 ## 3. Switching bucket mode after sites already have media offloaded
 
-Per safety rule #6 in `02-SAFETY.md` (no silent destructive action),
+Per safety rule 8 in `02-SAFETY.md` (no silent destructive actions),
 changing bucket mode or a bucket name **never** triggers an automatic
-move of already-offloaded files. Existing `network_media_object_files`
-rows keep pointing at wherever they actually are. Only new
+move of already-offloaded files. Each `network_media_object_files` row
+records the bucket and delivery domain it was pushed with, so existing
+files keep being served from wherever they actually are. Only new
 pushes/replacements use the new setting. If you later want a real
 "migrate existing files to the new bucket" tool, that's a distinct,
 explicit, separately-confirmed action — not something a settings
@@ -115,10 +120,12 @@ mode) can be set to a custom domain later — a CDN in front of the
 bucket, a branded domain, whatever it ends up being. Leaving it blank
 always means "use the DigitalOcean-provided domain."
 
-**Why this is safe to change later:** delivery URLs are computed at
-the moment a page is rendered, from the current domain setting plus
-the stored object key — they are never written into
-`network_media_object_files` or into WordPress's own database rows.
-Switching a bucket's delivery domain takes effect immediately for
-every file in that bucket, with no migration, no rewriting stored
-URLs, and no need to touch already-offloaded files.
+**What a change affects:** the delivery domain in effect is recorded
+on each `network_media_object_files` row at push time, and the URL is
+built at render time from that row's bucket, domain and object key.
+Full URLs are never written into this plugin's tables or WordPress's
+own rows. A new delivery domain therefore applies to files pushed
+after the change; files already offloaded keep the domain they were
+pushed with, so a change never breaks an existing URL. There is no
+tool to move existing files to a new domain. See
+`07-OPEN-QUESTIONS.md` #24.

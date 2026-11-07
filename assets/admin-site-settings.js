@@ -73,7 +73,7 @@
     /**
      * "Push existing media to bucket": review table lists every
      * currently un-offloaded attachment (fetched on demand, not on
-     * page load — plan/07-OPEN-QUESTIONS.md #17 already found scanning
+     * page load — plan/07-OPEN-QUESTIONS.md #30 already found scanning
      * every file on every load too slow to do unconditionally).
      */
     function initExistingPush() {

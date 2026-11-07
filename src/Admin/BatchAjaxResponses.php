@@ -11,8 +11,8 @@ if (! defined('ABSPATH')) {
 /**
  * The `tick` response every batch-driving AJAX handler in this plugin
  * sends: the service's own progress array on success, or a
- * plain-language "nothing running" error when the transient a batch
- * tracks itself in has expired or was never started. Found duplicated
+ * plain-language "nothing running" error when the run state a batch
+ * tracks itself in (RunState) has expired or was never started. Found duplicated
  * across six near-identical handler bodies (push existing media, retry
  * all, the Media Library bulk push, the Media Library bulk local
  * cleanup, the per-site local cleanup button, and "process queue now")
