@@ -227,4 +227,49 @@ if (! function_exists('image_get_intermediate_size')) {
     }
 }
 
+// uninstall.php's per-site loop: two sites, and every call recorded in
+// $__nmo_test_uninstall_calls in order.
+if (! function_exists('get_sites')) {
+    function get_sites($args = [])
+    {
+        return [1, 2];
+    }
+}
+
+if (! function_exists('switch_to_blog')) {
+    function switch_to_blog($blog_id)
+    {
+        $GLOBALS['__nmo_test_uninstall_calls'][] = ['switch_to_blog', $blog_id];
+
+        return true;
+    }
+}
+
+if (! function_exists('restore_current_blog')) {
+    function restore_current_blog()
+    {
+        $GLOBALS['__nmo_test_uninstall_calls'][] = ['restore_current_blog'];
+
+        return true;
+    }
+}
+
+if (! function_exists('delete_option')) {
+    function delete_option($option)
+    {
+        $GLOBALS['__nmo_test_uninstall_calls'][] = ['delete_option', $option];
+
+        return true;
+    }
+}
+
+if (! function_exists('delete_post_meta_by_key')) {
+    function delete_post_meta_by_key($post_meta_key)
+    {
+        $GLOBALS['__nmo_test_uninstall_calls'][] = ['delete_post_meta_by_key', $post_meta_key];
+
+        return true;
+    }
+}
+
 require dirname(__DIR__) . '/vendor/autoload.php';

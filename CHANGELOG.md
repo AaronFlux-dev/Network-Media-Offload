@@ -7,6 +7,12 @@ logged and when.
 
 ## [Unreleased]
 
+### Fixed
+- "Remove all plugin data" now also removes each site's setup-notice
+  flag, each attachment's recorded bucket location, and the plugin's
+  short-lived messages and caches. Before, these stayed in the database
+  after the plugin was deleted.
+
 ## [0.2.1] - 2026-11-06
 
 ### Fixed

@@ -435,4 +435,7 @@ Cron hooks (registered in `Support\Plugin`, cleared on deactivation):
 
 `uninstall.php`, when `remove_data_on_uninstall` is on, drops all seven
 tables and deletes the db version, secret key, backup history reset
-and run state options.
+and run state options, and the plugin's network transients. On every
+site it also deletes the onboarding notice option, the
+`_network_media_offload_location` postmeta (#34) and the plugin's
+transients. Nothing in a bucket is touched.

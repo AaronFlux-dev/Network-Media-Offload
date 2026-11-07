@@ -33,7 +33,6 @@ final class RetryPolicy
      */
     private const PERMANENT_ERROR_CODES = [
         'not_configured',
-        'site_disabled',
         'no_local_file',
         'collision',
     ];

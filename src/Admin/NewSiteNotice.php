@@ -24,7 +24,7 @@ if (! defined('ABSPATH')) {
  */
 final class NewSiteNotice
 {
-    private const OPTION = 'network_media_offload_show_onboarding_notice';
+    public const OPTION = 'network_media_offload_show_onboarding_notice';
     private const DISMISS_ACTION = 'network_media_offload_dismiss_onboarding_notice';
 
     public function __construct(

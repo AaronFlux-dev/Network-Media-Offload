@@ -12,7 +12,12 @@ namespace NetworkMediaOffload\Tests\Fakes;
 final class FakeWpdb
 {
     public string $base_prefix = 'wp_';
+    public string $sitemeta = 'wp_sitemeta';
+    public string $options = 'wp_options';
     public string $last_error = '';
+
+    /** @var array<string, mixed>|null what `get_row()` returns */
+    public ?array $row = null;
     public int $insert_id = 0;
 
     /** @var array<int, array{table: string, data: array<string, mixed>, where: array<string, mixed>}> */
@@ -42,6 +47,21 @@ final class FakeWpdb
 
             return $match[0] === '%s' ? "'" . $value . "'" : (string) $value;
         }, $query);
+    }
+
+    public function esc_like(string $text): string
+    {
+        return addcslashes($text, '_%\\');
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function get_row(string $query, mixed $output = null): ?array
+    {
+        $this->selects[] = $query;
+
+        return $this->row;
     }
 
     public function query(string $query): int
