@@ -192,6 +192,48 @@ final class MediaObjectFileRepository
         return $row === null ? null : $this->fromRow($row);
     }
 
+    /**
+     * File names this site's records still hold in one uploads folder,
+     * lowercased, limited to names starting with `$namePrefix`. Every
+     * status but `deleted` counts: verified, obsolete and missing files
+     * are (or may come back) in the bucket at that key, and pending or
+     * failed ones are about to be. WordPress only checks the local
+     * folder when it names an upload, so once retention removed the
+     * local copy it would hand the same name to a new file. See
+     * plan/07-OPEN-QUESTIONS.md #57.
+     *
+     * @return array<int, string>
+     */
+    public function heldFilenamesInFolder(int $blogId, string $relativeDir, string $namePrefix): array
+    {
+        global $wpdb;
+
+        $folder = $relativeDir === '' ? '' : trailingslashit($relativeDir);
+
+        $paths = $wpdb->get_col($wpdb->prepare(
+            'SELECT DISTINCT f.relative_local_path FROM ' . Tables::objectFiles() . ' f
+             JOIN ' . Tables::objects() . " o ON o.id = f.media_object_id
+             WHERE o.blog_id = %d AND f.status <> 'deleted' AND f.relative_local_path LIKE %s",
+            $blogId,
+            $wpdb->esc_like($folder . $namePrefix) . '%'
+        ));
+
+        $names = [];
+
+        foreach ($paths as $path) {
+            $path = (string) $path;
+            $name = substr($path, strlen($folder));
+
+            // The LIKE is a prefix match, so a subfolder whose name
+            // starts the same way would match too.
+            if (! str_contains($name, '/')) {
+                $names[] = strtolower($name);
+            }
+        }
+
+        return array_values(array_unique($names));
+    }
+
     public function findVerifiedCurrentByRelativePath(int $blogId, string $relativeLocalPath): ?MediaObjectFile
     {
         global $wpdb;

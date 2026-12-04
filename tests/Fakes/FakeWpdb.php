@@ -50,6 +50,9 @@ final class FakeWpdb
     /** @var array<int, array<int, array<string, mixed>>> queued answers for get_results(), oldest first; [] once empty */
     public array $resultsQueue = [];
 
+    /** @var array<int, array<int, mixed>> queued answers for get_col(), oldest first; [] once empty */
+    public array $colQueue = [];
+
     /** @var array<int, mixed> */
     public array $prepareArgs = [];
 
@@ -121,7 +124,7 @@ final class FakeWpdb
     {
         $this->selects[] = $query;
 
-        return [];
+        return $this->colQueue === [] ? [] : array_shift($this->colQueue);
     }
 
     /**

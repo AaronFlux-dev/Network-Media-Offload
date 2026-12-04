@@ -7,6 +7,21 @@ logged and when.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-04
+
+### Added
+- `scripts/repair-reused-filename.php` repairs an attachment that was
+  saved under an offloaded file's name before this fix. It renames the
+  newer attachment's files to `-1` and pushes them, leaving the older
+  attachment untouched. Dry run by default.
+
+### Fixed
+- A new upload is no longer given the same file name as an offloaded
+  file whose local copy was removed. WordPress only checked the local
+  folder, so a re-uploaded file could reuse the old name, fail to push
+  as a collision, and be left with no other copy. It now gets `-1`,
+  `-2` and so on, as it would if the old file were still on disk.
+
 ## [0.2.2] - 2026-11-06
 
 ### Fixed

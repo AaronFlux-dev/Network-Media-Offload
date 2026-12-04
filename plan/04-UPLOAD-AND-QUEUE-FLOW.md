@@ -88,6 +88,11 @@ the backup sweep has mirrored every file, then the sweep queues a
 'remove_local_copy' job (§8)
 ```
 
+Before any of this, while WordPress names the file, names this plugin
+still holds in that folder count as taken, so a re-upload of a file
+whose local copy retention removed gets `-1` instead of the bucket
+file's key (`UploadFilenameGuard`, #57).
+
 The on-disk check matters because `add_attachment` can fire before the
 file lands (importers, remote-URL imports), and a job with no local
 file fails permanently. Metadata written later in the same upload

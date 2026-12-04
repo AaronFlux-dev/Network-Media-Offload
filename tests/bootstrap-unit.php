@@ -279,4 +279,18 @@ if (! function_exists('delete_post_meta_by_key')) {
     }
 }
 
+if (! function_exists('wp_normalize_path')) {
+    function wp_normalize_path($path)
+    {
+        return (string) preg_replace('|(?<=.)/+|', '/', str_replace('\\', '/', (string) $path));
+    }
+}
+
+if (! function_exists('get_current_blog_id')) {
+    function get_current_blog_id()
+    {
+        return 1;
+    }
+}
+
 require dirname(__DIR__) . '/vendor/autoload.php';

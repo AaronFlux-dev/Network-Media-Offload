@@ -1135,3 +1135,56 @@ M5 and I2 (not issues).
   via `absint()`. Was open; every caller is capability-checked, so the worst
   case is attachment ID 1 being added to a selection.
   **Fixed:** only scalar values are read, and 0 is dropped.
+
+**57. A new upload can take the name of a file still held in the
+bucket.** Found on driveonramp.com (2026-11-24). WordPress names an
+upload by looking only at the local folder. Attachment 5707's PDF had
+been pushed and its local copy removed by retention, so when the file
+was uploaded again as attachment 5710 WordPress gave it exactly the
+same name, and the same names for its 4 preview images. 5710's push
+then failed as `collision` (the bucket held 5707's different bytes at
+that key), leaving 5710's files on disk as their only copy, under the
+paths 5707's rows also claim. A local cleanup of 5707 could have
+deleted them.
+
+*Decision:* reserve held names when WordPress picks one.
+`UploadFilenameGuard` filters `wp_unique_filename` (which uploads, the
+PDF preview and crops all go through). After WordPress has made the
+name unique on disk, it asks
+`MediaObjectFileRepository::heldFilenamesInFolder()` for this site's
+file rows in that folder whose status isn't `deleted`, and if the name,
+an alternate extension WordPress checked (WebP conversion), or a
+sub-size of either (`-300x200`, `-scaled`, `-rotated`) is held, it
+moves on to `-1`, `-2` and so on, the way WordPress does for a local
+file. Every status but `deleted` counts: verified and obsolete files
+are in the bucket, missing ones can be restored to the same key, and
+pending or failed ones are about to be pushed. That includes rows of
+attachments deleted with "also delete from the bucket" off, whose
+bucket copies stay. A caller that passes its own naming callback is
+left alone. It is registered before the openssl check in
+`Plugin::boot()`, since held names need protecting whether or not
+credentials can be read. Tests: `UploadFilenameGuardTest`, and
+`tests/Integration/upload-filename-guard.php` through WordPress's real
+`wp_upload_bits()` (no bucket needed).
+
+*Repair of the existing case:* `scripts/repair-reused-filename.php`
+(dry run first). It renames the newer attachment's files to the name
+the guard now picks (`-1`), updates its attached file and metadata
+through WordPress so `AttachmentEditedSubscriber` queues a push of the
+new revision (it pushes directly if no job could be queued), deletes
+its old rows only while they are still pending or failed and were
+never verified, backed up or archived, and sets the older attachment's
+`has_local_copy` to false once none of its files are on disk. It stops
+before changing anything if the local original matches the bucket
+copy (a plain retry adopts it then), if any job is waiting or running
+for either attachment, or if a new name is taken. It was tested
+locally against a copy of the live case (a PDF with 4 preview sizes):
+both attachments end up offloaded with their own bucket files, and a
+second run is refused.
+
+*Considered and deferred:* checking each file's checksum against the
+verified row before local cleanup deletes it, so a file whose bytes
+changed under a held path is never removed. A scan of all 7,351
+offloaded files on live found only this case's 5 files still on disk
+with a mismatch, and the guard stops new ones being created. Revisit
+if another mismatch turns up.

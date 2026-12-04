@@ -22,6 +22,7 @@ use NetworkMediaOffload\Services\BucketOwnership;
 use NetworkMediaOffload\Services\DeleteAttachmentSubscriber;
 use NetworkMediaOffload\Services\NewAttachmentSubscriber;
 use NetworkMediaOffload\Services\SiteDeletedSubscriber;
+use NetworkMediaOffload\Services\UploadFilenameGuard;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -64,6 +65,11 @@ final class Plugin
     public function boot(): void
     {
         Schema::maybeMigrate();
+
+        // Needs only the database, so it runs even when credentials
+        // can't be read: files already in a bucket keep their names
+        // either way. See plan/07-OPEN-QUESTIONS.md #57.
+        (new UploadFilenameGuard())->register();
 
         if (! Secrets::isAvailable()) {
             add_action('network_admin_notices', [self::class, 'renderMissingExtensionNotice']);

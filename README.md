@@ -6,7 +6,7 @@ bucket or share one bucket with the rest of the network.
 
 ## Status
 
-Version 0.2.2. Phases 1 to 8 of
+Version 0.2.3. Phases 1 to 8 of
 [`plan/06-ROADMAP.md`](plan/06-ROADMAP.md) are built. In short:
 
 - Media Library files are pushed to the bucket manually (one at a time
@@ -116,6 +116,11 @@ Pointing a real server-level crontab at any one site's `wp-cron.php`
 keeps it running regardless of traffic. If jobs sit un-pushed for more
 than 30 minutes, a network admin sees a plain-language notice about
 this in wp-admin, pointing at that fix.
+
+A new upload never takes the name of a file the plugin still holds in
+the bucket. If retention removed `report.pdf`'s local copy and someone
+uploads `report.pdf` again, the new file is saved as `report-1.pdf`,
+just as it would be if the old file were still on disk.
 
 Retries are instant (no waiting between attempts) up to 3 tries by
 default, after which the attachment shows `Failed: <reason>` and stays
@@ -402,6 +407,19 @@ from before that fix stay stuck) whose local file has since actually
 arrived, and re-queues them. Run it with optional `blog-id=<id>` and
 `limit=<n>` to inspect affected rows; add `execute` only after the dry
 run shows the expected attachments.
+
+`scripts/repair-reused-filename.php` repairs an attachment saved under
+the same file names as an older, offloaded one, from before the
+held-name check above existed. Its push failed as a collision, and its
+files on disk are its only copy. Run it with `blog-id=<id>`,
+`attachment-id=<the newer one>` and `held-by=<the older one>`. It
+checks that the local files are the newer attachment's (not the
+bucket's copy), that no jobs are running for either, and that the new
+names are free, then prints the renames. With `execute` it renames the
+newer attachment's files to `-1`, updates its metadata (which queues
+its push), removes its old never-pushed file rows, and records that
+the older attachment has no local copy. The older attachment and its
+bucket files are not touched.
 
 ### Deleting this plugin
 
