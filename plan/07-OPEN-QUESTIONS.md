@@ -1180,7 +1180,10 @@ copy (a plain retry adopts it then), if any job is waiting or running
 for either attachment, or if a new name is taken. It was tested
 locally against a copy of the live case (a PDF with 4 preview sizes):
 both attachments end up offloaded with their own bucket files, and a
-second run is refused.
+second run is refused. Run on live 2026-12-04 after deploying 0.2.3:
+5710's files are now `...without-bleed-1.*`, pushed and verified by
+the next queue run, 5707's bucket files are unchanged, and the
+ValueAssure page links to the `-1` PDF.
 
 *Considered and deferred:* checking each file's checksum against the
 verified row before local cleanup deletes it, so a file whose bytes
