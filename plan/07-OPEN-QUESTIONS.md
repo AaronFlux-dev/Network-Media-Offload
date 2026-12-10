@@ -5,6 +5,34 @@ records the question, the decision, the reason, and where it's
 implemented or documented. Git history keeps the earlier deliberation.
 Entry numbers are permanent; other files cite them as `#N`.
 
+## Open
+
+**58. An image edited in WordPress's image editor was never recorded
+as a new revision, and the edited file is gone.** Found 2026-12-10
+while pulling all media back to the live server (gomotify.com,
+attachment 10304, "Gabi-Renoso_SVP-of-Sales-Roadside_Static"). Its
+attached file and metadata name the edited version,
+`2026/10/...-e1793308892421.jpg`, but neither that file nor its edited
+sizes exist on disk or have a row in this plugin's tables. The media
+object is still at revision 1, whose 7 rows are the pre-edit files;
+all are verified and were pulled back intact. The edited URL returns a
+404 page. WordPress kept the pre-edit sizes in
+`_wp_attachment_backup_sizes` (`*-orig`), and no post or meta uses the
+image, so nothing visible broke.
+
+*To find out:* when the edit happened relative to the push and the
+local-copy removal; whether `AttachmentEditedSubscriber` ran (it only
+bumps the revision when `AttachmentFiles::forAttachment()` finds local
+files, so an edit made after retention removed the originals may never
+queue a push); and whether `LocalCopyRemover` can delete current files
+that never got a verified row. The fix should guarantee that an edit
+always produces a pushed, verified revision before any local copy of it
+is removed, and that removal never deletes a file without a verified
+row. Add a test for "edit an offloaded image whose local copy is gone".
+
+*Interim fix for 10304:* Media Library, Edit Image, Restore original
+image (then redo the crop if wanted).
+
 ## Resolved
 
 **1. Deleting an attachment with a verified remote copy.** Decided: a
