@@ -49,6 +49,78 @@ flight. They were deleted by hand with `wp cron event delete` per site.
 on the main site only, so there is one copy to clear. `uninstall.php`
 should clear them on every site too.
 
+**60. Local cleanup deletes files it never verified.**
+`LocalCopyRemover::doRemove()` deletes every file
+`AttachmentFiles::forAttachment()` lists from the attachment's current
+metadata once the media object is offloaded (and backed up, when
+backup is on). It does not check that each file has a verified row at
+the current revision, or that the bytes on disk match that row. Both
+real losses or near-losses came through this path: the reused file
+name on driveonramp (#57, a cleanup of 5707 would have deleted 5710's
+only copy) and, most likely, the edited image in #58 (files listed in
+the metadata, never pushed, now gone). Runs from "remove after
+verified" retention, the backup sweep's queued removal, and "Free
+local disk space".
+
+*To fix:* delete only files that have a `verified` row at the current
+revision, with size and MD5 matching that row; skip and report any
+other file instead of deleting it. This is the checksum check #57
+considered and deferred, now needed. Tests: a file in the metadata
+with no row is kept; a file whose bytes differ from its row is kept.
+
+**61. Uninstall leaves things outside the plugin's own storage.**
+Found 2026-12-10 when all plugin data was removed from live:
+- The `.htaccess` rule from `.htaccess-example` (#52),
+  `RewriteRule ^wp-content/uploads/ index.php [L]`, was added by hand
+  and stays. Harmless without the plugin (a missing upload gets
+  WordPress's 404 page instead of Apache's), but undocumented as a
+  leftover.
+- Each bucket keeps its ownership marker
+  (`.network-media-offload/owner.json`), and the backup bucket keeps
+  every mirrored and archived copy. Uninstall can't reach the buckets.
+- Cron events on every site (#59).
+- "Remove all plugin data if this plugin is deleted" can only be
+  switched on from the network settings screen, which is gone once
+  the plugin is deactivated. On live it had to be set in the database
+  directly before running `wp plugin uninstall --skip-delete`.
+- `_elementor_inline_svg` meta written by the SVG fallback is
+  Elementor's own cache and valid content; keeping it is right.
+
+*To fix:* README "Deleting this plugin" lists the `.htaccess` rule and
+bucket contents as manual leftovers; uninstall clears cron on every
+site; offer the data-removal choice where it can still be reached
+(for example a WP-CLI command or the deactivation step).
+
+**62. Bucket URLs end up stored in content.** After pulling all media
+back on live, 321 distinct bucket URLs were still saved in post
+content and Elementor data (Ditto, OnRamp, Motify) and Broken Link
+Checker tables, and had to be rewritten with `wp search-replace` per
+bucket. The editors stored what `wp_get_attachment_url()` returned
+while the file was offloaded: the bucket URL. Content then depends on
+the bucket even after the files are local again.
+
+*To find out and fix:* return local upload URLs in editor and REST
+contexts (Elementor editor, block editor, media modal) so saved
+content always holds local URLs, and let the render-time rewrite
+(`rewriteEmbeddedUploadUrls`) map them to the bucket. Add a check that
+reports stored bucket URLs.
+
+**63. No supported way to stop offloading.** Leaving the buckets on
+live (2026-12-09/10) took, by hand: setting every site to automatic
+offloading off and keep local files; "Pull media back" per site; a
+checksum check of every pulled file against its row; `search-replace`
+of stored bucket URLs (#62); Elementor CSS regeneration and cache
+flushes; network deactivation; deleting cron events per site (#59);
+uninstall with the opt-in forced (#61). The checksum check found every
+file identical, and only #58's image was missing.
+
+*To fix:* a network-level "Stop using buckets" flow (or WP-CLI
+command) that does these steps in order, verifies each file by size
+and MD5 before reporting done, and lists anything it could not
+restore. The read-only checks used on live (files present and
+identical per site; every attachment file WordPress expects present on
+disk) belong in it, or in `scripts/`.
+
 ## Resolved
 
 **1. Deleting an attachment with a verified remote copy.** Decided: a
@@ -1234,4 +1306,4 @@ verified row before local cleanup deletes it, so a file whose bytes
 changed under a held path is never removed. A scan of all 7,351
 offloaded files on live found only this case's 5 files still on disk
 with a mismatch, and the guard stops new ones being created. Revisit
-if another mismatch turns up.
+if another mismatch turns up. Reopened as #60.
