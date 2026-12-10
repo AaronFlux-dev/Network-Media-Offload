@@ -33,6 +33,22 @@ row. Add a test for "edit an offloaded image whose local copy is gone".
 *Interim fix for 10304:* Media Library, Edit Image, Restore original
 image (then redo the crop if wanted).
 
+**59. Network deactivation leaves the plugin's cron events on every
+site.** Found 2026-12-10 when the plugin was network-deactivated on
+live: all 6 sites still had `network_media_offload_dispatch_queue`,
+`network_media_offload_backup_sweep` and
+`network_media_offload_owner_check` scheduled. `Plugin::boot()`
+schedules them in whichever site's cron runs, so each site's `cron`
+option holds its own copies, but `Plugin::onDeactivate()` only calls
+`wp_clear_scheduled_hook()` for the current site. The main site's
+copies were also still there, probably re-added by a cron run in
+flight. They were deleted by hand with `wp cron event delete` per site.
+
+*To fix:* on network deactivation, clear the three hooks on every site
+(`get_sites()` + `switch_to_blog()`), and have `boot()` schedule them
+on the main site only, so there is one copy to clear. `uninstall.php`
+should clear them on every site too.
+
 ## Resolved
 
 **1. Deleting an attachment with a verified remote copy.** Decided: a
