@@ -136,6 +136,70 @@ namespace NetworkMediaOffload\Tests\Unit {
             );
         }
 
+        /**
+         * plan/07-OPEN-QUESTIONS.md #64: WordPress keeps the pre-edit files
+         * for "Restore original image". On disk they belong to the
+         * attachment's files, so they are pushed and cleaned up like the rest.
+         */
+        public function test_wordpress_kept_originals_after_an_edit_are_listed(): void
+        {
+            global $__nmo_test_attachment_metadata;
+            global $__nmo_test_attachment_mime_types;
+            global $__nmo_test_existing_files;
+            global $__nmo_test_file_sizes;
+            global $__nmo_test_post_meta;
+
+            $base = 'C:/site/app/public/wp-content/uploads/2026/10/';
+            $__nmo_test_attachment_metadata = [79 => ['file' => '2026/10/head-e1793308892421.jpg', 'sizes' => []]];
+            $__nmo_test_attachment_mime_types = [79 => 'image/jpeg'];
+            $__nmo_test_post_meta = [79 => ['_wp_attachment_backup_sizes' => [
+                'full-orig' => ['file' => 'head.jpg'],
+                'thumbnail-orig' => ['file' => 'head-150x150.jpg'],
+                'medium-orig' => ['file' => 'head-300x300.jpg'],
+                'bad' => ['file' => '../../wp-config.php'],
+            ]]];
+            $__nmo_test_existing_files = [$base . 'head-e1793308892421.jpg', $base . 'head.jpg', $base . 'head-150x150.jpg'];
+            $__nmo_test_file_sizes = [$base . 'head-e1793308892421.jpg' => 5, $base . 'head.jpg' => 9, $base . 'head-150x150.jpg' => 3];
+
+            $files = AttachmentFiles::forAttachment(79);
+            $__nmo_test_post_meta = [];
+
+            $this->assertSame(
+                ['2026/10/head-e1793308892421.jpg', '2026/10/head.jpg', '2026/10/head-150x150.jpg'],
+                array_column($files, 'relativeLocalPath'),
+                'kept originals on disk are listed; missing and unsafe ones are not'
+            );
+            $this->assertSame(['original', 'derivative', 'derivative'], array_column($files, 'fileRole'));
+        }
+
+        /**
+         * An edited image whose edited file was removed after it was
+         * offloaded, with WordPress's originals still on disk: the state of
+         * three gomotify.com attachments in December 2026 (#64).
+         */
+        public function test_local_files_lists_kept_originals_when_the_main_file_is_gone(): void
+        {
+            global $__nmo_test_attachment_metadata;
+            global $__nmo_test_attachment_mime_types;
+            global $__nmo_test_existing_files;
+            global $__nmo_test_file_sizes;
+            global $__nmo_test_post_meta;
+
+            $base = 'C:/site/app/public/wp-content/uploads/2026/05/';
+            $__nmo_test_attachment_metadata = [80 => ['file' => '2026/05/pic-e1781633835138.jpg', 'sizes' => []]];
+            $__nmo_test_attachment_mime_types = [80 => 'image/jpeg'];
+            $__nmo_test_post_meta = [80 => ['_wp_attachment_backup_sizes' => ['full-orig' => ['file' => 'pic.jpg']]]];
+            $__nmo_test_existing_files = [$base . 'pic.jpg'];
+            $__nmo_test_file_sizes = [$base . 'pic.jpg' => 7];
+
+            $forAttachment = AttachmentFiles::forAttachment(80);
+            $local = AttachmentFiles::localFiles(80);
+            $__nmo_test_post_meta = [];
+
+            $this->assertSame([], $forAttachment, 'no local copy of the current file');
+            $this->assertSame(['2026/05/pic.jpg'], array_column($local, 'relativeLocalPath'));
+        }
+
         public function test_unsafe_file_in_incoming_metadata_falls_back_to_the_stored_copy(): void
         {
             global $__nmo_test_attachment_metadata;

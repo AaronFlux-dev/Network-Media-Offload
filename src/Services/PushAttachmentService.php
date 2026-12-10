@@ -13,6 +13,7 @@ use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
 use NetworkMediaOffload\Support\AttachmentFiles;
+use NetworkMediaOffload\Support\AttachmentRelativePath;
 use NetworkMediaOffload\Support\LocalFileRemover;
 use NetworkMediaOffload\Support\ObjectKeyGenerator;
 use NetworkMediaOffload\Support\OffloadLocationMeta;
@@ -53,7 +54,15 @@ final class PushAttachmentService
     {
         $existing = $this->objects->findByAttachment($blogId, $attachmentId);
 
-        if ($existing !== null && $existing->isOffloaded()) {
+        // An offloaded attachment only pushes the local files that have no
+        // verified row at its current revision yet: WordPress's kept
+        // originals after an edit (#64), or files a cleanup kept because
+        // they were never pushed (#60). Its verified files, and its status,
+        // are left alone. See plan/07-OPEN-QUESTIONS.md #64.
+        $topUp = $existing !== null && $existing->isOffloaded();
+        $untracked = $topUp ? $this->untrackedFiles($existing, AttachmentFiles::localFiles($attachmentId)) : [];
+
+        if ($topUp && $untracked === []) {
             return PushResult::alreadyOffloaded(
                 __('This attachment has already been offloaded. Nothing to push.', 'network-media-offload')
             );
@@ -114,7 +123,7 @@ final class PushAttachmentService
             return PushResult::failure($refusal, PushResult::NOT_OWNER);
         }
 
-        $files = AttachmentFiles::forAttachment($attachmentId);
+        $files = $topUp ? $untracked : AttachmentFiles::forAttachment($attachmentId);
 
         if ($files === []) {
             return PushResult::failure(
@@ -170,10 +179,27 @@ final class PushAttachmentService
             $result = $this->pushOneFile($client, $entry['row'], $entry['file'], $objectMetadata);
 
             if (! $result->success) {
-                $this->objects->markFailed($mediaObject->id, $result->errorCode ?? 'push_failed', $result->message);
+                // An offloaded attachment keeps serving its verified
+                // files; marking it failed would stop that.
+                if (! $topUp) {
+                    $this->objects->markFailed($mediaObject->id, $result->errorCode ?? 'push_failed', $result->message);
+                }
 
                 return $result;
             }
+        }
+
+        if ($topUp) {
+            // Clears a "files were kept" note from a cleanup. Removing
+            // these local copies is left to the usual cleanup, which now
+            // finds them verified.
+            $this->objects->markOffloaded($mediaObject->id, AttachmentFiles::originalExists($attachmentId));
+
+            return PushResult::success(sprintf(
+                /* translators: %d: number of files pushed */
+                __('Pushed and verified %d file(s) that were not in the bucket yet.', 'network-media-offload'),
+                count($entries)
+            ));
         }
 
         // Local files haven't been touched yet regardless of retention
@@ -327,12 +353,52 @@ final class PushAttachmentService
      *     that's also the current revision's own file, whatever the
      *     reason it matches.
      */
+    /**
+     * Local files with no verified row at the attachment's current
+     * revision. A file whose path has a verified row is left out even if
+     * its bytes differ: pushing it would collide with its own bucket copy.
+     *
+     * @param array<int, array{relativeLocalPath: string, absoluteLocalPath: string, fileRole: string, mimeType: string, size: int}> $files
+     * @return array<int, array{relativeLocalPath: string, absoluteLocalPath: string, fileRole: string, mimeType: string, size: int}>
+     */
+    private function untrackedFiles(MediaObject $mediaObject, array $files): array
+    {
+        $verified = [];
+
+        foreach ($this->objectFiles->getVerifiedForRevision($mediaObject->id, $mediaObject->currentRevision) as $row) {
+            $verified[$row->relativeLocalPath] = true;
+        }
+
+        return array_values(array_filter($files, static fn (array $file): bool => ! isset($verified[$file['relativeLocalPath']])));
+    }
+
     private function cleanupSupersededRevisions(NetworkSettings $networkSettings, MediaObject $mediaObject, array $currentObjectKeys): void
     {
-        $staleFiles = array_filter(
-            $this->objectFiles->getVerifiedForPreviousRevisions($mediaObject->id, $mediaObject->currentRevision),
-            static fn (MediaObjectFile $file) => ! in_array($file->objectKey, $currentObjectKeys, true)
-        );
+        // Files WordPress still keeps for "Restore original image" move
+        // into the current revision instead of leaving the bucket, so a
+        // restore is served from the bucket without a new push
+        // (plan/07-OPEN-QUESTIONS.md #64).
+        $original = AttachmentRelativePath::original($mediaObject->attachmentId);
+        $kept = array_flip(AttachmentRelativePath::backupSizeFiles(
+            $mediaObject->attachmentId,
+            $original !== null ? dirname($original) : ''
+        ));
+
+        $staleFiles = [];
+
+        foreach ($this->objectFiles->getVerifiedForPreviousRevisions($mediaObject->id, $mediaObject->currentRevision) as $file) {
+            if (in_array($file->objectKey, $currentObjectKeys, true)) {
+                continue;
+            }
+
+            if (isset($kept[$file->relativeLocalPath])) {
+                $this->objectFiles->moveToRevision($file->id, $mediaObject->currentRevision);
+                $currentObjectKeys[] = $file->objectKey;
+                continue;
+            }
+
+            $staleFiles[] = $file;
+        }
 
         if ($staleFiles === []) {
             return;

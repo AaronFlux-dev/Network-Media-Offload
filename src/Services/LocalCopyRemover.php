@@ -88,7 +88,10 @@ final class LocalCopyRemover
         $kept = 0;
         $originalStillExists = false;
 
-        foreach (AttachmentFiles::forAttachment($attachmentId) as $file) {
+        // Every local file the attachment references, including WordPress's
+        // kept originals when the edited main file is already gone (#64).
+        // Safe because of the check below.
+        foreach (AttachmentFiles::localFiles($attachmentId) as $file) {
             // Only a file whose bytes are verified in the bucket may go.
             // The metadata can list files that were never pushed (an edit
             // that was never recorded, #58) or whose bytes changed under a

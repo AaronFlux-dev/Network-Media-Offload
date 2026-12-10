@@ -6,7 +6,7 @@ bucket or share one bucket with the rest of the network.
 
 ## Status
 
-Version 0.2.4. Phases 1 to 8 of
+Version 0.2.5. Phases 1 to 8 of
 [`plan/06-ROADMAP.md`](plan/06-ROADMAP.md) are built. In short:
 
 - Media Library files are pushed to the bucket manually (one at a time
@@ -227,7 +227,14 @@ the attachment shows "local copy could not be removed" with how many
 files were kept. Push the attachment again, then free its space.
 
 An image edited in WordPress's image editor is pushed as a new version
-even when its original was already removed from the server.
+even when its original was already removed from the server. The
+pre-edit files WordPress keeps for **Restore original image** are
+pushed and kept in the bucket too, so restoring works after the local
+copies are gone.
+
+**Push to bucket** on an offloaded attachment is offered when a
+cleanup kept files; it pushes only the files that aren't in the bucket
+yet, without changing what's already there.
 
 ### Reconciliation and recovery
 
@@ -432,6 +439,15 @@ its push), removes its old never-pushed file rows, and records that
 the older attachment has no local copy. The older attachment and its
 bucket files are not touched.
 
+`scripts/stop-using-buckets.php` moves every site back to serving its
+media from its own server. Dry run by default; with `execute` it turns
+automatic offloading off and sets "keep local files" on every site,
+pulls all media back, checks every file by size and MD5 (and stops
+before changing any URL if one is missing or different), rewrites
+bucket URLs saved in content to the local upload URLs, regenerates
+Elementor CSS and flushes caches. The buckets themselves are not
+touched. It prints how to deactivate the plugin afterwards.
+
 ### Deleting this plugin
 
 By default, deleting the plugin through wp-admin leaves every setting
@@ -441,6 +457,28 @@ deleted"** on the network settings screen (off by default, one-time
 confirmation dialog) if they want a clean uninstall instead. Either
 way, nothing already in the bucket is ever touched by uninstalling —
 only this plugin's own local settings and offload history.
+
+Once the plugin is deactivated that screen is gone. To remove the data
+then, add this to wp-config.php before deleting the plugin:
+
+```php
+define('NETWORK_MEDIA_OFFLOAD_REMOVE_DATA_ON_UNINSTALL', true);
+```
+
+Deactivating or deleting always removes the plugin's scheduled tasks
+from every site. These stay behind by design and are yours to remove
+if you want to:
+
+- the `.htaccess` rule from `.htaccess-example`
+  (`RewriteRule ^wp-content/uploads/ index.php [L]`), if you added it;
+- in each bucket, the ownership marker
+  (`.network-media-offload/owner.json`), and everything in the backup
+  bucket;
+- `_elementor_inline_svg` meta, which is Elementor's own cache of SVG
+  icons and still valid.
+
+To move every site back to serving media from its own server before
+removing the plugin, use `scripts/stop-using-buckets.php` (below).
 
 ## What's NOT yet built
 

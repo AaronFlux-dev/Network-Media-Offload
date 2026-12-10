@@ -331,6 +331,17 @@ final class MediaObjectFileRepository
         $this->update($id, ['status' => 'failed'], ['%s']);
     }
 
+    /**
+     * Carries a verified file into a newer revision of its attachment,
+     * unchanged: same key, bucket, checksum and backup state. Used for
+     * WordPress's kept originals after an edit (plan/07-OPEN-QUESTIONS.md
+     * #64), which stay in use although the new revision didn't push them.
+     */
+    public function moveToRevision(int $id, int $revision): void
+    {
+        $this->update($id, ['revision' => $revision], ['%d']);
+    }
+
     public function markMissing(int $id): void
     {
         $this->update($id, ['status' => 'missing'], ['%s']);

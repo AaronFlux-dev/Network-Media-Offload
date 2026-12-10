@@ -138,7 +138,12 @@ try {
     foreach ($newSizes as $size) {
         $createdFiles[] = $uploads['path'] . '/' . $size['file'];
     }
-    update_post_meta($attachmentId, '_wp_attachment_backup_sizes', ['full-orig' => ['width' => 800, 'height' => 600, 'file' => "{$name}.png"]]);
+    // What wp_save_image() keeps for "Restore original image".
+    $backupSizes = ['full-orig' => ['width' => 800, 'height' => 600, 'file' => "{$name}.png"]];
+    foreach ($metadata['sizes'] ?? [] as $sizeName => $size) {
+        $backupSizes["{$sizeName}-orig"] = $size;
+    }
+    update_post_meta($attachmentId, '_wp_attachment_backup_sizes', $backupSizes);
     update_attached_file($attachmentId, $editedPath);
     $edited = $metadata;
     $edited['file'] = _wp_relative_upload_path($editedPath);
@@ -159,7 +164,8 @@ try {
     $object = $objects->findByAttachment($blogId, $attachmentId);
     $editedRows = $rows($object->id, 2);
     $allVerified = $editedRows !== [] && count(array_filter($editedRows, static fn ($r) => $r['status'] === 'verified')) === count($editedRows);
-    $check($object->isOffloaded() && $object->currentRevision === 2 && $allVerified && count($editedRows) === 1 + count($newSizes), 'the edited file and its sizes are pushed and verified as revision 2');
+    $editedOnly = array_filter($editedRows, static fn ($r) => str_contains($r['relative_local_path'], $suffix));
+    $check($object->isOffloaded() && $object->currentRevision === 2 && $allVerified && count($editedOnly) === 1 + count($newSizes), 'the edited file and its sizes are pushed and verified as revision 2');
     $editedKey = null;
     foreach ($editedRows as $r) {
         if ($r['relative_local_path'] === $edited['file']) {
@@ -167,6 +173,10 @@ try {
         }
     }
     $check($editedKey !== null && $etag($editedKey) === md5_file($editedPath), 'the edited file is in the bucket with the same bytes');
+    $originalRel = _wp_relative_upload_path($originalPath);
+    $originalRows = array_values(array_filter($editedRows, static fn ($r) => $r['relative_local_path'] === $originalRel));
+    $check(count($editedRows) === 1 + count($newSizes) + 1 + count($metadata['sizes'] ?? []) && $originalRows !== [], 'the kept originals moved into revision 2 instead of leaving the bucket (#64)');
+    $check($originalRows !== [] && $etag($originalRows[0]['object_key']) !== null, 'the original is still in the bucket');
 
     WP_CLI::log('3. Freeing disk space deletes only verified, unchanged files (#60)');
     $strayPath = $uploads['path'] . "/{$name}-{$suffix}-nmo-stray.png";
@@ -190,6 +200,30 @@ try {
     $check(file_exists($strayPath), 'a file listed in the metadata but never pushed was kept');
     $check(file_exists($changedPath) && filesize($changedPath) === $changedBefore, 'a file whose bytes differ from its verified copy was kept');
     $check($object->lastErrorCode === 'local_delete_failed' && str_contains((string) $object->lastErrorMessage, '2 local file(s) were kept'), 'the attachment notes the 2 kept files');
+
+    WP_CLI::log('4. Pushing again adds only the file that was never pushed (#60, #64)');
+    $check($object->canBePushed(), 'the attachment offers "Push to bucket" while the note is there');
+    $topUp = (new PushAttachmentService())->push($blogId, $attachmentId);
+    $object = $objects->findByAttachment($blogId, $attachmentId);
+    $strayRel = _wp_relative_upload_path($strayPath);
+    $strayRow = array_values(array_filter($rows($object->id, 2), static fn ($r) => $r['relative_local_path'] === $strayRel));
+    $check($topUp->success && ! $topUp->alreadyOffloaded && $object->isOffloaded() && $object->currentRevision === 2, 'pushed without a new revision; still offloaded: ' . $topUp->message);
+    $check($strayRow !== [] && $strayRow[0]['status'] === 'verified' && $etag($strayRow[0]['object_key']) === md5_file($strayPath), 'the never-pushed file is now verified in the bucket');
+    $check($object->lastErrorCode === null, 'the "files were kept" note is cleared');
+    $changedRow = array_values(array_filter($rows($object->id, 2), static fn ($r) => $r['relative_local_path'] === _wp_relative_upload_path($changedPath)));
+    $check($changedRow !== [] && $etag($changedRow[0]['object_key']) !== md5_file($changedPath), 'the file with changed bytes was not pushed over its verified copy');
+
+    WP_CLI::log('5. "Restore original image" after the edit, with no local copies (#64)');
+    require_once ABSPATH . 'wp-admin/includes/image-edit.php';
+    $restored = wp_restore_image($attachmentId);
+    $check(empty($restored->error), 'wp_restore_image() succeeded');
+    $object = $objects->findByAttachment($blogId, $attachmentId);
+    $url = wp_get_attachment_url($attachmentId);
+    $thumb = wp_get_attachment_image_src($attachmentId, 'thumbnail');
+    $check(get_post_meta($attachmentId, '_wp_attached_file', true) === $originalRel && ! file_exists($originalPath), 'the attachment points at the original again, which is not on disk');
+    $check(str_contains($url, $sourceBucket) && str_ends_with($url, $originalRel), "its URL is the bucket copy: {$url}");
+    $check(wp_remote_retrieve_response_code(wp_remote_head($url)) === 200, 'the restored original loads from the bucket');
+    $check(is_array($thumb) && str_contains($thumb[0], $sourceBucket) && wp_remote_retrieve_response_code(wp_remote_head($thumb[0])) === 200, 'its thumbnail loads from the bucket too');
 } catch (\Throwable $exception) {
     $failures++;
     WP_CLI::warning('Stopped early: ' . $exception->getMessage() . ' at ' . $exception->getFile() . ':' . $exception->getLine());

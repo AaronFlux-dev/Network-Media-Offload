@@ -286,6 +286,31 @@ if (! function_exists('wp_normalize_path')) {
     }
 }
 
+if (! function_exists('get_post_meta')) {
+    function get_post_meta($post_id, $key = '', $single = false)
+    {
+        global $__nmo_test_post_meta;
+
+        return $__nmo_test_post_meta[(int) $post_id][$key] ?? ($single ? '' : []);
+    }
+}
+
+if (! function_exists('is_multisite')) {
+    function is_multisite()
+    {
+        return true;
+    }
+}
+
+if (! function_exists('wp_clear_scheduled_hook')) {
+    function wp_clear_scheduled_hook($hook)
+    {
+        $GLOBALS['__nmo_test_uninstall_calls'][] = ['wp_clear_scheduled_hook', $hook];
+
+        return 0;
+    }
+}
+
 if (! function_exists('get_current_blog_id')) {
     function get_current_blog_id()
     {

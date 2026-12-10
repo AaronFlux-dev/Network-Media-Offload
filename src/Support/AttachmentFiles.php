@@ -76,31 +76,58 @@ final class AttachmentFiles
      */
     public static function forAttachment(int $attachmentId, ?array $metadata = null): array
     {
+        return self::listing($attachmentId, $metadata, true);
+    }
+
+    /**
+     * Every local file the attachment references, even when its main
+     * file is no longer on disk: what pushing an offloaded attachment
+     * again looks at (plan/07-OPEN-QUESTIONS.md #64). `forAttachment()`
+     * answers "is there a local copy?" and so lists nothing without the
+     * main file.
+     *
+     * @return array<int, array{relativeLocalPath: string, absoluteLocalPath: string, fileRole: string, mimeType: string, size: int}>
+     */
+    public static function localFiles(int $attachmentId): array
+    {
+        return self::listing($attachmentId, null, false);
+    }
+
+    /**
+     * @param array<string, mixed>|null $metadata
+     * @return array<int, array{relativeLocalPath: string, absoluteLocalPath: string, fileRole: string, mimeType: string, size: int}>
+     */
+    private static function listing(int $attachmentId, ?array $metadata, bool $requireOriginal): array
+    {
         $relativeOriginal = ($metadata !== null && isset($metadata['file']) && is_string($metadata['file']) && AttachmentRelativePath::isSafe($metadata['file']))
             ? $metadata['file']
             : AttachmentRelativePath::original($attachmentId);
-        $basedir = trailingslashit(wp_get_upload_dir()['basedir']);
-        $absoluteOriginal = $relativeOriginal !== null ? $basedir . $relativeOriginal : null;
 
-        if ($relativeOriginal === null || $absoluteOriginal === null || ! file_exists($absoluteOriginal)) {
+        if ($relativeOriginal === null) {
             return [];
         }
 
-        $files = [
-            $relativeOriginal => [
+        $basedir = trailingslashit(wp_get_upload_dir()['basedir']);
+        $absoluteOriginal = $basedir . $relativeOriginal;
+        $files = [];
+
+        if (file_exists($absoluteOriginal)) {
+            $files[$relativeOriginal] = [
                 'relativeLocalPath' => $relativeOriginal,
                 'absoluteLocalPath' => $absoluteOriginal,
                 'fileRole' => 'original',
                 'mimeType' => get_post_mime_type($attachmentId) ?: 'application/octet-stream',
                 'size' => filesize($absoluteOriginal),
-            ],
-        ];
+            ];
+        } elseif ($requireOriginal) {
+            return [];
+        }
 
         $relativeDir = dirname($relativeOriginal);
         $relativeDir = ($relativeDir === '.' || $relativeDir === '') ? '' : trailingslashit($relativeDir);
 
         $metadata ??= wp_get_attachment_metadata($attachmentId);
-        $sizes =is_array($metadata) && isset($metadata['sizes']) && is_array($metadata['sizes']) ? $metadata['sizes'] : [];
+        $sizes = is_array($metadata) && isset($metadata['sizes']) && is_array($metadata['sizes']) ? $metadata['sizes'] : [];
 
         if (is_array($metadata) && isset($metadata['original_image']) && is_string($metadata['original_image']) && $metadata['original_image'] !== '') {
             $relativeWordPressOriginal = $relativeDir . wp_basename($metadata['original_image']);
@@ -151,6 +178,29 @@ final class AttachmentFiles
                 'fileRole' => 'derivative',
                 'mimeType' => (string) ($size['mime-type'] ?? wp_check_filetype($size['file'])['type'] ?? 'application/octet-stream'),
                 'size' => filesize($absoluteDerivative),
+            ];
+        }
+
+        // WordPress's kept originals after an image edit, so "Restore
+        // original image" still works once local copies are removed
+        // (plan/07-OPEN-QUESTIONS.md #64).
+        foreach (AttachmentRelativePath::backupSizeFiles($attachmentId, $relativeDir) as $relativeBackup) {
+            if (isset($files[$relativeBackup])) {
+                continue;
+            }
+
+            $absoluteBackup = $basedir . $relativeBackup;
+
+            if (! file_exists($absoluteBackup)) {
+                continue;
+            }
+
+            $files[$relativeBackup] = [
+                'relativeLocalPath' => $relativeBackup,
+                'absoluteLocalPath' => $absoluteBackup,
+                'fileRole' => 'derivative',
+                'mimeType' => (string) (wp_check_filetype($relativeBackup)['type'] ?: get_post_mime_type($attachmentId) ?: 'application/octet-stream'),
+                'size' => filesize($absoluteBackup),
             ];
         }
 

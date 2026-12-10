@@ -19,14 +19,24 @@ use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\Schema;
 use NetworkMediaOffload\Persistence\Tables;
 use NetworkMediaOffload\Support\OffloadLocationMeta;
+use NetworkMediaOffload\Support\Plugin;
 use NetworkMediaOffload\Support\RunState;
 use NetworkMediaOffload\Support\Secrets;
 
-// Only ever destroys data if the network admin explicitly opted into
-// "Remove all plugin data if this plugin is deleted" — default is off,
-// same as every other destructive action in this plugin (Safety Rule
-// 8). See plan/07-OPEN-QUESTIONS.md #9.
-if (! (new NetworkSettingsRepository())->get()->removeDataOnUninstall) {
+// Cron events aren't data: they go whatever the setting says, from every
+// site (plan/07-OPEN-QUESTIONS.md #59, #61).
+Plugin::clearScheduledEventsOnAllSites();
+
+// Only ever destroys data if the network admin explicitly opted in —
+// default is off, same as every other destructive action in this plugin
+// (Safety Rule 8, plan/07-OPEN-QUESTIONS.md #9). Two ways: the network
+// setting "Remove all plugin data if this plugin is deleted", or, once
+// the plugin is deactivated and that screen is gone, this constant in
+// wp-config.php (#61).
+$network_media_offload_remove_data = (defined('NETWORK_MEDIA_OFFLOAD_REMOVE_DATA_ON_UNINSTALL') && NETWORK_MEDIA_OFFLOAD_REMOVE_DATA_ON_UNINSTALL === true)
+    || (new NetworkSettingsRepository())->get()->removeDataOnUninstall;
+
+if (! $network_media_offload_remove_data) {
     return;
 }
 

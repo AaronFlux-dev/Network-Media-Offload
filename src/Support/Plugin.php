@@ -38,6 +38,7 @@ final class Plugin
     // Phase 8: reads every bucket's ownership marker once an hour, so a
     // database that went behind is flagged even if nothing writes.
     private const OWNER_CHECK_CRON_HOOK = 'network_media_offload_owner_check';
+    private const CRON_HOOKS = [self::CRON_HOOK, self::BACKUP_CRON_HOOK, self::OWNER_CHECK_CRON_HOOK];
 
     private static ?Plugin $instance = null;
 
@@ -55,11 +56,46 @@ final class Plugin
         Schema::migrate();
     }
 
-    public static function onDeactivate(): void
+    /**
+     * WordPress passes whether this was a network deactivation. Either
+     * way every site is cleared: before 0.2.5 each site's own cron
+     * scheduled its copies (plan/07-OPEN-QUESTIONS.md #59).
+     */
+    public static function onDeactivate(bool $networkWide = false): void
     {
-        wp_clear_scheduled_hook(self::CRON_HOOK);
-        wp_clear_scheduled_hook(self::BACKUP_CRON_HOOK);
-        wp_clear_scheduled_hook(self::OWNER_CHECK_CRON_HOOK);
+        self::clearScheduledEventsOnAllSites();
+    }
+
+    /**
+     * Removes this plugin's cron events from every site's cron. Shared by
+     * deactivation and uninstall.php.
+     */
+    public static function clearScheduledEventsOnAllSites(): void
+    {
+        $blogIds = function_exists('get_sites') && is_multisite()
+            ? array_map('intval', get_sites(['fields' => 'ids', 'number' => 0]))
+            : [get_current_blog_id()];
+
+        foreach ($blogIds as $blogId) {
+            $switched = is_multisite() && $blogId !== get_current_blog_id();
+
+            if ($switched) {
+                switch_to_blog($blogId);
+            }
+
+            self::clearScheduledEvents();
+
+            if ($switched) {
+                restore_current_blog();
+            }
+        }
+    }
+
+    private static function clearScheduledEvents(): void
+    {
+        foreach (self::CRON_HOOKS as $hook) {
+            wp_clear_scheduled_hook($hook);
+        }
     }
 
     public function boot(): void
@@ -100,6 +136,20 @@ final class Plugin
         add_action(self::CRON_HOOK, [self::class, 'dispatchQueue']);
         add_action(self::BACKUP_CRON_HOOK, [self::class, 'runBackupSweep']);
         add_action(self::OWNER_CHECK_CRON_HOOK, [self::class, 'checkBucketOwnership']);
+
+        // All three jobs are network-wide, so they live in the main site's
+        // cron only: one copy to run and one to clear. Other sites drop the
+        // copies they scheduled before 0.2.5 (plan/07-OPEN-QUESTIONS.md #59).
+        if (! is_main_site()) {
+            foreach (self::CRON_HOOKS as $hook) {
+                if (wp_next_scheduled($hook)) {
+                    self::clearScheduledEvents();
+                    break;
+                }
+            }
+
+            return;
+        }
 
         foreach ([self::CRON_HOOK, self::BACKUP_CRON_HOOK] as $hook) {
             if (! wp_next_scheduled($hook)) {

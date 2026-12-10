@@ -7,45 +7,6 @@ Entry numbers are permanent; other files cite them as `#N`.
 
 ## Open
 
-**59. Network deactivation leaves the plugin's cron events on every
-site.** Found 2026-12-10 when the plugin was network-deactivated on
-live: all 6 sites still had `network_media_offload_dispatch_queue`,
-`network_media_offload_backup_sweep` and
-`network_media_offload_owner_check` scheduled. `Plugin::boot()`
-schedules them in whichever site's cron runs, so each site's `cron`
-option holds its own copies, but `Plugin::onDeactivate()` only calls
-`wp_clear_scheduled_hook()` for the current site. The main site's
-copies were also still there, probably re-added by a cron run in
-flight. They were deleted by hand with `wp cron event delete` per site.
-
-*To fix:* on network deactivation, clear the three hooks on every site
-(`get_sites()` + `switch_to_blog()`), and have `boot()` schedule them
-on the main site only, so there is one copy to clear. `uninstall.php`
-should clear them on every site too.
-
-**61. Uninstall leaves things outside the plugin's own storage.**
-Found 2026-12-10 when all plugin data was removed from live:
-- The `.htaccess` rule from `.htaccess-example` (#52),
-  `RewriteRule ^wp-content/uploads/ index.php [L]`, was added by hand
-  and stays. Harmless without the plugin (a missing upload gets
-  WordPress's 404 page instead of Apache's), but undocumented as a
-  leftover.
-- Each bucket keeps its ownership marker
-  (`.network-media-offload/owner.json`), and the backup bucket keeps
-  every mirrored and archived copy. Uninstall can't reach the buckets.
-- Cron events on every site (#59).
-- "Remove all plugin data if this plugin is deleted" can only be
-  switched on from the network settings screen, which is gone once
-  the plugin is deactivated. On live it had to be set in the database
-  directly before running `wp plugin uninstall --skip-delete`.
-- `_elementor_inline_svg` meta written by the SVG fallback is
-  Elementor's own cache and valid content; keeping it is right.
-
-*To fix:* README "Deleting this plugin" lists the `.htaccess` rule and
-bucket contents as manual leftovers; uninstall clears cron on every
-site; offer the data-removal choice where it can still be reached
-(for example a WP-CLI command or the deactivation step).
-
 **62. Bucket URLs end up stored in content.** After pulling all media
 back on live, 321 distinct bucket URLs were still saved in post
 content and Elementor data (Ditto, OnRamp, Motify) and Broken Link
@@ -58,43 +19,99 @@ the bucket even after the files are local again.
 contexts (Elementor editor, block editor, media modal) so saved
 content always holds local URLs, and let the render-time rewrite
 (`rewriteEmbeddedUploadUrls`) map them to the bucket. Add a check that
-reports stored bucket URLs.
-
-**63. No supported way to stop offloading.** Leaving the buckets on
-live (2026-12-09/10) took, by hand: setting every site to automatic
-offloading off and keep local files; "Pull media back" per site; a
-checksum check of every pulled file against its row; `search-replace`
-of stored bucket URLs (#62); Elementor CSS regeneration and cache
-flushes; network deactivation; deleting cron events per site (#59);
-uninstall with the opt-in forced (#61). The checksum check found every
-file identical, and only #58's image was missing.
-
-*To fix:* a network-level "Stop using buckets" flow (or WP-CLI
-command) that does these steps in order, verifies each file by size
-and MD5 before reporting done, and lists anything it could not
-restore. The read-only checks used on live (files present and
-identical per site; every attachment file WordPress expects present on
-disk) belong in it, or in `scripts/`.
-
-**64. After an edit is pushed, the pre-edit files leave the live
-bucket, so "Restore original image" can't work once local copies are
-gone.** Found while fixing #58. `PushAttachmentService::
-cleanupSupersededRevisions()` removes (or, with backup, marks
-`obsolete` and archives) every verified file of an earlier revision
-whose key isn't in the new one. After an edit those are the pre-edit
-original and sizes, which WordPress keeps in
-`_wp_attachment_backup_sizes` for "Restore original image". If the
-site removed local copies, a restore points at files that are now only
-in the backup archive. Before 0.2.4 this didn't show, because the edit
-was never recorded at all (#58).
-
-*To fix:* treat files named in `_wp_attachment_backup_sizes` as still
-in use: keep them in the live bucket (exclude them from superseded
-cleanup) and resolve their URLs from the revision that holds them, so
-a restore is served without a re-push. Test: edit, remove local copy,
-restore, and the restored image loads.
+reports stored bucket URLs. `scripts/stop-using-buckets.php` (#63)
+now rewrites them when leaving the buckets, so this is about not
+creating them in the first place.
 
 ## Resolved
+
+**59. Network deactivation left the plugin's cron events on every
+site.** Found 2026-12-10 when the plugin was network-deactivated on
+live: all 6 sites still had `network_media_offload_dispatch_queue`,
+`network_media_offload_backup_sweep` and
+`network_media_offload_owner_check`. `Plugin::boot()` scheduled them in
+whichever site's cron ran, so each site held its own copies, and
+`onDeactivate()` only cleared the current site. They were deleted by
+hand per site.
+
+*Fixed (0.2.5):* `boot()` schedules the three events on the main site
+only (all three jobs are network-wide), and any other site that still
+has copies clears them on its next request. `onDeactivate()` and
+`uninstall.php` both call `Plugin::clearScheduledEventsOnAllSites()`.
+This relies on the main site's cron running; on live the Cloudways cron
+runs it every 5 minutes. Tests: `tests/Integration/cron-network.php`
+(a temporary subsite with old copies clears them on boot, the main site
+keeps its own, deactivation clears both) and `UninstallTest`.
+
+**61. Uninstall left things outside the plugin's own storage.** Found
+2026-12-10 when all plugin data was removed from live: cron events on
+every site; data removal could only be chosen on the settings screen,
+which is gone once the plugin is deactivated (live needed a direct
+database edit); and a few leftovers nothing documented.
+
+*Fixed (0.2.5):* uninstall always clears cron events on every site,
+even with data removal off (they aren't data). Data removal can also be
+chosen with `define('NETWORK_MEDIA_OFFLOAD_REMOVE_DATA_ON_UNINSTALL',
+true);` in wp-config.php, which works after deactivation. README
+"Deleting this plugin" lists what stays by design: the `.htaccess`
+rule from `.htaccess-example` (#52), each bucket's ownership marker
+and the backup bucket's copies (uninstall can't reach buckets), and
+`_elementor_inline_svg` meta, which is Elementor's own valid cache.
+Tests: `UninstallTest` (cron cleared on every site with the setting
+off; the constant removes data with the setting off).
+
+**63. There was no supported way to stop offloading.** Leaving the
+buckets on live (2026-12-09/10) took, by hand: offloading off and keep
+local files per site, "Pull media back" per site, a checksum check of
+every file, `search-replace` of stored bucket URLs (#62), Elementor CSS
+and cache flushes, deactivation, cron cleanup (#59) and uninstall with
+the opt-in forced (#61).
+
+*Fixed (0.2.5):* `scripts/stop-using-buckets.php`, dry run by default,
+does those steps in order with `execute`: settings, pull, verify every
+verified file by size and MD5 (and stops before touching any URL if
+one is missing or different), rewrite stored bucket URLs (plain and
+JSON-escaped, prefixes taken from the current files of offloaded
+attachments only, the plugin's tables and `guid` skipped), Elementor
+CSS and caches. Deactivation and data removal (#61) are printed as the
+next steps rather than done, since they're a separate decision. Its
+`search-replace` and Elementor calls run inside the same WP-CLI process
+(a launched process fails on Windows when PHP's path has a space).
+Test: `tests/Integration/stop-using-buckets.php` (a dry run changes
+nothing; `execute` pulls the file back with the verified bytes and
+rewrites plain and escaped URLs, the plugin's records untouched).
+
+**64. After an edit was pushed, the pre-edit files left the live bucket,
+so "Restore original image" couldn't work once local copies were
+gone.** Found while fixing #58, then seen live: three edited images on
+gomotify.com (9708, 9543, 10201) had their pre-edit originals only on
+the server, 17 files the plugin never pushed, and they were nearly
+deleted as orphans on 2026-12-10.
+
+*Fixed (0.2.5):*
+- `AttachmentFiles` lists the files WordPress keeps in
+  `_wp_attachment_backup_sizes` (via
+  `AttachmentRelativePath::backupSizeFiles()`), so they are pushed,
+  verified and cleaned up with the attachment.
+- `cleanupSupersededRevisions()` moves previous-revision files that
+  WordPress still references into the current revision
+  (`MediaObjectFileRepository::moveToRevision()`) instead of removing
+  them, so a restore is served from the bucket without a push.
+- Pushing an offloaded attachment pushes the local files that have no
+  verified row at its current revision (`AttachmentFiles::localFiles()`,
+  which also lists files when the main file is gone) without a new
+  revision; a failure there never marks the attachment failed.
+  `MediaObject::canBePushed()` offers the push when a cleanup kept
+  files (#60's note), which its message already asked for.
+- `LocalCopyRemover` also uses `localFiles()`, so kept originals are
+  removed once verified even when the edited main file is already
+  gone; #60's check still decides what may be deleted.
+
+Tests: `AttachmentFilesTest`, `MediaObjectTest`, and
+`tests/Integration/edit-offloaded-image.php` (the originals stay in the
+bucket after an edit; pushing again adds a never-pushed file and clears
+the note; `wp_restore_image()` with no local copies serves the original
+and its thumbnail from the bucket).
 
 **58. An image edited in WordPress's image editor was never recorded
 as a new revision.** Found 2026-12-10 while pulling all media back to
@@ -119,7 +136,7 @@ used; an unsafe incoming path falls back) and
 removes its local copy, edits it in `wp_save_image()`'s order and checks
 the edit is pushed and verified as revision 2. Against 0.2.3 the same
 test fails exactly as live did (revision 1, no push, files deleted).
-Restoring after an edit is still open as #64.
+Restoring after an edit was fixed in 0.2.5 (#64).
 
 **60. Local cleanup deleted files it never verified.**
 `LocalCopyRemover` deleted every file the attachment's metadata listed

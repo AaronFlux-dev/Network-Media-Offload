@@ -60,8 +60,17 @@ final class MediaObject
      * True for every other status, including `failed`, where pushing
      * again is exactly the recovery path.
      */
+    /**
+     * Offloaded attachments are offered a push only when a cleanup kept
+     * local files because they had no verified bucket copy: pushing then
+     * adds just those files (plan/07-OPEN-QUESTIONS.md #60, #64).
+     */
     public function canBePushed(): bool
     {
-        return ! in_array($this->status, ['offloaded', 'missing'], true);
+        if ($this->status === 'offloaded') {
+            return $this->lastErrorCode === 'local_delete_failed';
+        }
+
+        return $this->status !== 'missing';
     }
 }

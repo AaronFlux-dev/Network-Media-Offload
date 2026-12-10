@@ -31,7 +31,21 @@ final class UninstallTest extends TestCase
         }
     }
 
-    public function test_nothing_is_removed_unless_the_setting_is_on(): void
+    /**
+     * Cron events on every site, cleared before anything else
+     * (plan/07-OPEN-QUESTIONS.md #59, #61). Site 1 is the current site.
+     *
+     * @return array<int, array<int, mixed>>
+     */
+    private static function cronCleared(): array
+    {
+        $hooks = ['network_media_offload_dispatch_queue', 'network_media_offload_backup_sweep', 'network_media_offload_owner_check'];
+        $clear = array_map(static fn (string $hook): array => ['wp_clear_scheduled_hook', $hook], $hooks);
+
+        return [...$clear, ['switch_to_blog', 2], ...$clear, ['restore_current_blog']];
+    }
+
+    public function test_nothing_is_removed_unless_the_setting_is_on_but_cron_is_cleared_on_every_site(): void
     {
         global $__nmo_test_uninstall_calls;
 
@@ -40,7 +54,19 @@ final class UninstallTest extends TestCase
         require dirname(__DIR__, 2) . '/uninstall.php';
 
         $this->assertSame([], $this->wpdb->queries);
-        $this->assertSame([], $__nmo_test_uninstall_calls);
+        $this->assertSame(self::cronCleared(), $__nmo_test_uninstall_calls);
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function test_the_wp_config_constant_removes_data_when_the_setting_is_off(): void
+    {
+        $this->wpdb->row = $this->settingsRow(false);
+        define('NETWORK_MEDIA_OFFLOAD_REMOVE_DATA_ON_UNINSTALL', true);
+
+        require dirname(__DIR__, 2) . '/uninstall.php';
+
+        $this->assertSame(7, substr_count(implode("\n", $this->wpdb->queries), 'DROP TABLE IF EXISTS'));
     }
 
     public function test_every_site_loses_its_notice_flag_location_meta_and_transients(): void
@@ -51,6 +77,7 @@ final class UninstallTest extends TestCase
 
         require dirname(__DIR__, 2) . '/uninstall.php';
 
+        $this->assertSame(self::cronCleared(), array_slice($__nmo_test_uninstall_calls, 0, 8));
         $this->assertSame([
             ['switch_to_blog', 1],
             ['delete_option', NewSiteNotice::OPTION],
@@ -60,7 +87,7 @@ final class UninstallTest extends TestCase
             ['delete_option', NewSiteNotice::OPTION],
             ['delete_post_meta_by_key', OffloadLocationMeta::META_KEY],
             ['restore_current_blog'],
-        ], $__nmo_test_uninstall_calls);
+        ], array_slice($__nmo_test_uninstall_calls, 8));
 
         $perSite = array_values(array_filter(
             $this->wpdb->queries,

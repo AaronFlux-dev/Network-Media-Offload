@@ -7,6 +7,26 @@ logged and when.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-10
+
+### Added
+- `scripts/stop-using-buckets.php`: moves every site back to serving
+  media from its own server (settings, pull, checksum check, rewrite of
+  bucket URLs saved in content, Elementor CSS and caches). Dry run by
+  default.
+- `NETWORK_MEDIA_OFFLOAD_REMOVE_DATA_ON_UNINSTALL` in wp-config.php
+  chooses data removal on delete after the plugin is deactivated.
+
+### Fixed
+- "Restore original image" now works after an edit once local copies
+  are removed: the pre-edit files WordPress keeps are pushed and stay
+  in the bucket instead of being removed as superseded.
+- "Push to bucket" on an offloaded attachment whose cleanup kept files
+  now pushes just those files, as the attachment's note asks, without
+  changing what's already in the bucket.
+- Deactivating or deleting the plugin removes its scheduled tasks from
+  every site, and they are only scheduled on the main site.
+
 ## [0.2.4] - 2026-12-10
 
 ### Fixed

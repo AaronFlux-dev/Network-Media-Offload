@@ -60,6 +60,42 @@ final class AttachmentRelativePath
         return str_starts_with($absolute, $basedir) ? substr($absolute, strlen($basedir)) : null;
     }
 
+    /**
+     * Files WordPress keeps after an image edit so "Restore original
+     * image" can bring them back: every entry of
+     * `_wp_attachment_backup_sizes` (`full-orig`, `medium-orig`, and the
+     * `-e<timestamp>` versions of earlier edits), in the attachment's own
+     * folder. They are still in use even though the current metadata no
+     * longer names them (plan/07-OPEN-QUESTIONS.md #64).
+     *
+     * @return array<int, string> uploads-relative paths, safe ones only
+     */
+    public static function backupSizeFiles(int $attachmentId, string $relativeDir): array
+    {
+        $backupSizes = get_post_meta($attachmentId, '_wp_attachment_backup_sizes', true);
+
+        if (! is_array($backupSizes)) {
+            return [];
+        }
+
+        $relativeDir = ($relativeDir === '' || $relativeDir === '.') ? '' : trailingslashit($relativeDir);
+        $paths = [];
+
+        foreach ($backupSizes as $size) {
+            if (! is_array($size) || ! isset($size['file']) || ! is_string($size['file']) || $size['file'] === '') {
+                continue;
+            }
+
+            $path = $relativeDir . wp_basename($size['file']);
+
+            if (self::isSafe($path)) {
+                $paths[$path] = $path;
+            }
+        }
+
+        return array_values($paths);
+    }
+
     public static function forSize(int $attachmentId, string $size): ?string
     {
         $metadata = wp_get_attachment_metadata($attachmentId);

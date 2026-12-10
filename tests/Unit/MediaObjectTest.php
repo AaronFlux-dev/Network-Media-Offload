@@ -26,6 +26,27 @@ final class MediaObjectTest extends TestCase
     }
 
     /**
+     * A cleanup that kept files with no verified bucket copy says "push
+     * this attachment again"; the button must exist for that
+     * (plan/07-OPEN-QUESTIONS.md #60, #64).
+     */
+    public function test_an_offloaded_attachment_with_kept_files_can_be_pushed(): void
+    {
+        $note = static fn (?string $code): MediaObject => new MediaObject(
+            id: 1,
+            blogId: 1,
+            attachmentId: 42,
+            currentRevision: 1,
+            status: 'offloaded',
+            lastErrorCode: $code
+        );
+
+        $this->assertTrue($note('local_delete_failed')->canBePushed());
+        $this->assertFalse($note(null)->canBePushed());
+        $this->assertFalse($note('remote_delete_failed')->canBePushed());
+    }
+
+    /**
      * @return array<string, array{0: string, 1: bool}>
      */
     public static function pushableStatusProvider(): array
