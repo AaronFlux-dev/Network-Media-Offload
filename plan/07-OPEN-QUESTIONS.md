@@ -11,6 +11,33 @@ Nothing open.
 
 ## Resolved
 
+**65. Files added by "push again" stayed on disk when the main file
+was already gone.** Found 2026-12-10 on live (Motify 9708, 9543,
+10201). After "push again" uploaded their 17 kept originals,
+`has_local_copy` stayed 0 because the edited main file was already
+removed, and `BackupSweepService::queueHeldLocalRemovals()` skipped
+objects with `hasLocalCopy === false`. With backup off, the top-up
+push left removal to "the usual cleanup", which also only looks at
+attachments whose main file is on disk. Handled by hand on live first
+(manual backup run, then `LocalCopyRemover::remove()`; all 17 verified
+and removed).
+
+*Fixed in 0.2.6:* the sweep skips an attachment only when
+`AttachmentFiles::localFiles()` finds nothing on disk, not on
+`has_local_copy` alone (`has_local_copy` keeps meaning "the main file
+is on disk"). With backup off and `remove_after_verified`, the top-up
+push calls `LocalCopyRemover` right away, as a first push removes its
+files. Both delete only files matching their verified copy.
+
+*Not covered, by design:* on a site set to keep local copies, push
+again leaves the files, and "Free local disk space" lists only
+attachments whose main file is on disk; widening that list means
+checking every offloaded attachment's files on each settings page
+load.
+
+*Tests:* `tests/Integration/kept-originals-cleanup.php` (both paths,
+on throwaway tables; fails 3 checks on 0.2.5).
+
 **62. Bucket URLs end up stored in content.** After pulling all media
 back on live, 321 distinct bucket URLs were still saved in post
 content and Elementor data (Ditto, OnRamp, Motify) and Broken Link

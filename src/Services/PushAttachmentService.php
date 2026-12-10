@@ -190,10 +190,19 @@ final class PushAttachmentService
         }
 
         if ($topUp) {
-            // Clears a "files were kept" note from a cleanup. Removing
-            // these local copies is left to the usual cleanup, which now
-            // finds them verified.
+            // Clears a "files were kept" note from a cleanup.
             $this->objects->markOffloaded($mediaObject->id, AttachmentFiles::originalExists($attachmentId));
+
+            // These files are usually all that is left on disk (the main
+            // file was removed earlier), so no cleanup keyed on the main
+            // file would find them. With "remove after verified" they go
+            // now, the same as after a first push; with backup on, the
+            // backup sweep removes them once they are mirrored. Only
+            // files matching their verified copy are deleted.
+            // See plan/07-OPEN-QUESTIONS.md #65.
+            if ($siteSettings->retentionPolicy === 'remove_after_verified' && ! $networkSettings->hasBackup()) {
+                (new LocalCopyRemover($this->objects, $this->networkSettings, $this->objectFiles))->remove($blogId, $attachmentId);
+            }
 
             return PushResult::success(sprintf(
                 /* translators: %d: number of files pushed */

@@ -7,12 +7,14 @@ namespace NetworkMediaOffload\Services;
 use NetworkMediaOffload\Persistence\BackupRun;
 use NetworkMediaOffload\Persistence\BackupRunRepository;
 use NetworkMediaOffload\Persistence\MediaJobRepository;
+use NetworkMediaOffload\Persistence\MediaObject;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettings;
 use NetworkMediaOffload\Persistence\NetworkSettingsRepository;
 use NetworkMediaOffload\Persistence\SiteSettingsRepository;
 use NetworkMediaOffload\Storage\SpacesClient;
+use NetworkMediaOffload\Support\AttachmentFiles;
 use NetworkMediaOffload\Support\NamedLock;
 use NetworkMediaOffload\Support\ObjectKeyGenerator;
 use NetworkMediaOffload\Support\RunState;
@@ -332,14 +334,36 @@ final class BackupSweepService
 
             if ($mediaObject === null
                 || ! $mediaObject->isOffloaded()
-                || $mediaObject->hasLocalCopy === false
                 || $this->siteSettings->get($mediaObject->blogId)->retentionPolicy !== 'remove_after_verified'
                 || ! $this->objectFiles->allBackedUp($mediaObject->id, $mediaObject->currentRevision)
+                || ! self::hasLocalFiles($mediaObject)
             ) {
                 continue;
             }
 
             $this->jobs->create($mediaObject->blogId, $mediaObject->id, $mediaObject->currentRevision, 'remove_local_copy');
+        }
+    }
+
+    /**
+     * `has_local_copy` only says whether the main file is on disk. An
+     * edited image whose edited file is already gone can still have
+     * WordPress's kept originals there, pushed later by "push again", so
+     * the disk is checked before such an attachment is skipped.
+     * See plan/07-OPEN-QUESTIONS.md #65.
+     */
+    private static function hasLocalFiles(MediaObject $mediaObject): bool
+    {
+        if ($mediaObject->hasLocalCopy !== false) {
+            return true;
+        }
+
+        switch_to_blog($mediaObject->blogId);
+
+        try {
+            return AttachmentFiles::localFiles($mediaObject->attachmentId) !== [];
+        } finally {
+            restore_current_blog();
         }
     }
 

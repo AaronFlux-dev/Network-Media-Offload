@@ -6,7 +6,7 @@ bucket or share one bucket with the rest of the network.
 
 ## Status
 
-Version 0.2.5. Phases 1 to 8 of
+Version 0.2.6. Phases 1 to 8 of
 [`plan/06-ROADMAP.md`](plan/06-ROADMAP.md) are built. In short:
 
 - Media Library files are pushed to the bucket manually (one at a time
@@ -234,7 +234,10 @@ copies are gone.
 
 **Push to bucket** on an offloaded attachment is offered when a
 cleanup kept files; it pushes only the files that aren't in the bucket
-yet, without changing what's already there.
+yet, without changing what's already there. On a site set to "remove
+local copy after verified", those files then leave the server like any
+other: right away with no backup bucket, or after the next backup has
+copied them.
 
 ### Reconciliation and recovery
 

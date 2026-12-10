@@ -7,6 +7,15 @@ logged and when.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-10
+
+### Fixed
+- On sites set to "remove local copy after verified", files added by
+  "Push to bucket" on an offloaded attachment (such as the pre-edit
+  originals of an edited image) now leave the server too: right away
+  with no backup bucket, or once the backup has copied them. Before,
+  they stayed when the edited image itself was already off the server.
+
 ## [0.2.5] - 2026-12-10
 
 ### Added
