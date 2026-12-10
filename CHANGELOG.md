@@ -17,6 +17,13 @@ logged and when.
 - `NETWORK_MEDIA_OFFLOAD_REMOVE_DATA_ON_UNINSTALL` in wp-config.php
   chooses data removal on delete after the plugin is deactivated.
 
+### Removed
+- The one-off repair scripts (`repair-elementor-bucket-upload-links`,
+  `repair-moovnation-icon-2-svg`, `repair-no-local-file-failures`,
+  `repair-reused-filename`, `repair-scaled-original-images`,
+  `repair-unconfigured-site-push-jobs`). Each fixed a past state that
+  no longer exists; they remain in the git history.
+
 ### Fixed
 - "Restore original image" now works after an edit once local copies
   are removed: the pre-edit files WordPress keeps are pushed and stay

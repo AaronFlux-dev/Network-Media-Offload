@@ -7,23 +7,30 @@ Entry numbers are permanent; other files cite them as `#N`.
 
 ## Open
 
+Nothing open.
+
+## Resolved
+
 **62. Bucket URLs end up stored in content.** After pulling all media
 back on live, 321 distinct bucket URLs were still saved in post
 content and Elementor data (Ditto, OnRamp, Motify) and Broken Link
 Checker tables, and had to be rewritten with `wp search-replace` per
-bucket. The editors stored what `wp_get_attachment_url()` returned
-while the file was offloaded: the bucket URL. Content then depends on
-the bucket even after the files are local again.
+bucket. The editors store what `wp_get_attachment_url()` returns while
+a file is offloaded: the bucket URL. Content then depends on the bucket
+even after the files are local again.
 
-*To find out and fix:* return local upload URLs in editor and REST
-contexts (Elementor editor, block editor, media modal) so saved
-content always holds local URLs, and let the render-time rewrite
-(`rewriteEmbeddedUploadUrls`) map them to the bucket. Add a check that
-reports stored bucket URLs. `scripts/stop-using-buckets.php` (#63)
-now rewrites them when leaving the buckets, so this is about not
-creating them in the first place.
+*Considered:* returning local upload URLs in editor and REST contexts
+(Elementor editor, block editor, media modal) so saved content always
+holds local URLs, with the render-time rewrite
+(`rewriteEmbeddedUploadUrls`) mapping them to the bucket.
 
-## Resolved
+*Decided (2026-12-10): not implementing.* Changing which URL the editors
+receive touches every editor and REST path, and the regressions it
+could cause in Elementor and the block editor are hard to predict.
+Stored bucket URLs are handled when leaving the buckets instead:
+`scripts/stop-using-buckets.php` (#63) rewrites them after verifying
+every file is back on the server.
+
 
 **59. Network deactivation left the plugin's cron events on every
 site.** Found 2026-12-10 when the plugin was network-deactivated on

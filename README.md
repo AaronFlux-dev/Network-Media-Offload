@@ -390,54 +390,13 @@ Notes:
 - A database-only push onto older plugin code isn't supported: push
   files and database together.
 
-### One-off repair scripts
+### Scripts
 
 The plugin does not expose a general WP-CLI command surface, but the
-`scripts/` directory contains targeted `wp eval-file` repairs for
-specific site issues. They are dry-run first by default.
-
-`scripts/repair-elementor-bucket-upload-links.php` scans Elementor's
-`_elementor_data` for verified bucket URLs produced by this plugin and
-maps them back to root-relative uploads URLs, for example
-`/wp-content/uploads/2026/03/test.txt`. Run it with `blog-id=<id>`
-and optionally `post-id=<id>` to inspect the affected posts; add
-`execute` only after the dry run shows the expected changes.
-
-`scripts/repair-scaled-original-images.php` scans already-offloaded
-scaled images for a missing tracked `_wp_attachment_metadata['original_image']`
-file, then pushes and verifies that retained original image into the
-same bucket/key scheme as the current attachment file. Run it with
-`blog-id=<id>` and `attachment-id=<id>` for a targeted repair, or pass
-`all` plus an optional `limit=<n>` for a site scan; add `execute` only
-after the dry run shows the expected files.
-
-`scripts/repair-unconfigured-site-push-jobs.php` scans pending
-`push_attachment` jobs for sites that are not connected under the
-current bucket mode. Run it with optional `blog-id=<id>` and
-`limit=<n>` to inspect affected jobs; add `execute` only after the dry
-run shows the expected rows. It marks those pending jobs done and
-returns queued/pushing media objects to `local_only`.
-
-`scripts/repair-no-local-file-failures.php` scans attachments stuck
-`Failed` with a `no_local_file` error (a permanent, unretryable status
-this plugin can no longer produce going forward, but pre-existing rows
-from before that fix stay stuck) whose local file has since actually
-arrived, and re-queues them. Run it with optional `blog-id=<id>` and
-`limit=<n>` to inspect affected rows; add `execute` only after the dry
-run shows the expected attachments.
-
-`scripts/repair-reused-filename.php` repairs an attachment saved under
-the same file names as an older, offloaded one, from before the
-held-name check above existed. Its push failed as a collision, and its
-files on disk are its only copy. Run it with `blog-id=<id>`,
-`attachment-id=<the newer one>` and `held-by=<the older one>`. It
-checks that the local files are the newer attachment's (not the
-bucket's copy), that no jobs are running for either, and that the new
-names are free, then prints the renames. With `execute` it renames the
-newer attachment's files to `-1`, updates its metadata (which queues
-its push), removes its old never-pushed file rows, and records that
-the older attachment has no local copy. The older attachment and its
-bucket files are not touched.
+`scripts/` directory holds `wp eval-file` tools. They are dry-run first
+by default. Earlier one-off repairs for specific past incidents were
+removed in 0.2.5 once those states no longer existed; they remain in
+the git history.
 
 `scripts/stop-using-buckets.php` moves every site back to serving its
 media from its own server. Dry run by default; with `execute` it turns
@@ -478,7 +437,7 @@ if you want to:
   icons and still valid.
 
 To move every site back to serving media from its own server before
-removing the plugin, use `scripts/stop-using-buckets.php` (below).
+removing the plugin, use `scripts/stop-using-buckets.php` (see Scripts above).
 
 ## What's NOT yet built
 
