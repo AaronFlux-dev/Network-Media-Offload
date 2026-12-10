@@ -65,11 +65,20 @@ final class AttachmentFiles
     }
 
     /**
+     * The attachment's files that exist on disk, as its metadata
+     * describes them. Pass `$metadata` to ask about metadata WordPress
+     * hasn't saved yet: the `wp_update_attachment_metadata` filter runs
+     * before the save, so the stored metadata still describes the
+     * previous version (plan/07-OPEN-QUESTIONS.md #58).
+     *
+     * @param array<string, mixed>|null $metadata
      * @return array<int, array{relativeLocalPath: string, absoluteLocalPath: string, fileRole: string, mimeType: string, size: int}>
      */
-    public static function forAttachment(int $attachmentId): array
+    public static function forAttachment(int $attachmentId, ?array $metadata = null): array
     {
-        $relativeOriginal = AttachmentRelativePath::original($attachmentId);
+        $relativeOriginal = ($metadata !== null && isset($metadata['file']) && is_string($metadata['file']) && AttachmentRelativePath::isSafe($metadata['file']))
+            ? $metadata['file']
+            : AttachmentRelativePath::original($attachmentId);
         $basedir = trailingslashit(wp_get_upload_dir()['basedir']);
         $absoluteOriginal = $relativeOriginal !== null ? $basedir . $relativeOriginal : null;
 
@@ -90,8 +99,8 @@ final class AttachmentFiles
         $relativeDir = dirname($relativeOriginal);
         $relativeDir = ($relativeDir === '.' || $relativeDir === '') ? '' : trailingslashit($relativeDir);
 
-        $metadata = wp_get_attachment_metadata($attachmentId);
-        $sizes = is_array($metadata) && isset($metadata['sizes']) && is_array($metadata['sizes']) ? $metadata['sizes'] : [];
+        $metadata ??= wp_get_attachment_metadata($attachmentId);
+        $sizes =is_array($metadata) && isset($metadata['sizes']) && is_array($metadata['sizes']) ? $metadata['sizes'] : [];
 
         if (is_array($metadata) && isset($metadata['original_image']) && is_string($metadata['original_image']) && $metadata['original_image'] !== '') {
             $relativeWordPressOriginal = $relativeDir . wp_basename($metadata['original_image']);

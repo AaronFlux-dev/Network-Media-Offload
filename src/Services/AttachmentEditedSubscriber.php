@@ -94,7 +94,15 @@ final class AttachmentEditedSubscriber
         // `no_local_file` — a permanent error code — flipping a
         // correctly `offloaded` record to `Failed` with no bucket-side
         // problem at all. See plan/07-OPEN-QUESTIONS.md #38.
-        if (AttachmentFiles::forAttachment($attachmentId) === []) {
+        //
+        // The files are looked up from the metadata being saved, not the
+        // stored copy: this filter runs before the save, and WordPress's
+        // image editor has already written the edited file under a new
+        // name (`-e<timestamp>`). Checking the stored metadata looked for
+        // the pre-edit original, which retention had removed, so the edit
+        // was never pushed and a later cleanup deleted its only copy
+        // (plan/07-OPEN-QUESTIONS.md #58).
+        if (AttachmentFiles::forAttachment($attachmentId, is_array($data) ? $data : null) === []) {
             return $data;
         }
 

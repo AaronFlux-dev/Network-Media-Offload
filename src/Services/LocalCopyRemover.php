@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace NetworkMediaOffload\Services;
 
+use NetworkMediaOffload\Persistence\MediaObjectFile;
 use NetworkMediaOffload\Persistence\MediaObjectFileRepository;
 use NetworkMediaOffload\Persistence\MediaObjectRepository;
 use NetworkMediaOffload\Persistence\NetworkSettings;
@@ -43,9 +44,10 @@ final class LocalCopyRemover
     }
 
     /**
-     * @return bool true if this attachment ended with no local copy
-     *     left (or there was nothing to do) — false if any file failed
-     *     to delete.
+     * @return bool false if a file that should have gone failed to
+     *     delete; true otherwise, including when files were kept because
+     *     they have no matching verified bucket copy (noted on the
+     *     record, since retrying can't change that).
      */
     public function remove(int $blogId, int $attachmentId): bool
     {
@@ -76,10 +78,32 @@ final class LocalCopyRemover
             return true;
         }
 
+        $verified = [];
+
+        foreach ($this->objectFiles->getVerifiedForRevision($mediaObject->id, $mediaObject->currentRevision) as $row) {
+            $verified[$row->relativeLocalPath] = $row;
+        }
+
         $failures = 0;
+        $kept = 0;
         $originalStillExists = false;
 
         foreach (AttachmentFiles::forAttachment($attachmentId) as $file) {
+            // Only a file whose bytes are verified in the bucket may go.
+            // The metadata can list files that were never pushed (an edit
+            // that was never recorded, #58) or whose bytes changed under a
+            // verified path (a reused file name, #57); deleting those lost
+            // their only copy (plan/07-OPEN-QUESTIONS.md #60).
+            if (! self::matchesVerifiedCopy($file, $verified[$file['relativeLocalPath']] ?? null)) {
+                $kept++;
+
+                if ($file['fileRole'] === 'original') {
+                    $originalStillExists = true;
+                }
+
+                continue;
+            }
+
             if (LocalFileRemover::remove($file['absoluteLocalPath'])) {
                 continue;
             }
@@ -93,6 +117,16 @@ final class LocalCopyRemover
 
         $this->objects->updateHasLocalCopy($mediaObject->id, $originalStillExists);
 
+        if ($kept > 0) {
+            // Retrying can't change this, so the job still succeeds; the
+            // note tells an admin to push the attachment again.
+            $this->objects->recordLocalDeleteFailure($mediaObject->id, sprintf(
+                /* translators: %d: number of local files kept */
+                __('%d local file(s) were kept because they have no matching verified copy in the bucket. Push this attachment again, then free its disk space.', 'network-media-offload'),
+                $kept
+            ));
+        }
+
         if ($failures === 0) {
             return true;
         }
@@ -104,5 +138,28 @@ final class LocalCopyRemover
         ));
 
         return false;
+    }
+
+    /**
+     * Whether a local file is exactly the copy verified in the bucket:
+     * the current revision has a verified row for its path, and the file
+     * on disk matches that row's size and MD5. A row without a checksum
+     * never counts.
+     *
+     * @param array{relativeLocalPath: string, absoluteLocalPath: string, size: int} $file
+     */
+    public static function matchesVerifiedCopy(array $file, ?MediaObjectFile $row): bool
+    {
+        if ($row === null || ! $row->isVerified() || $row->checksum === null || $row->checksum === '') {
+            return false;
+        }
+
+        if ($row->expectedSize !== null && $row->expectedSize !== $file['size']) {
+            return false;
+        }
+
+        $md5 = @md5_file($file['absoluteLocalPath']);
+
+        return is_string($md5) && hash_equals($row->checksum, $md5);
     }
 }

@@ -7,32 +7,6 @@ Entry numbers are permanent; other files cite them as `#N`.
 
 ## Open
 
-**58. An image edited in WordPress's image editor was never recorded
-as a new revision, and the edited file is gone.** Found 2026-12-10
-while pulling all media back to the live server (gomotify.com,
-attachment 10304, "Gabi-Renoso_SVP-of-Sales-Roadside_Static"). Its
-attached file and metadata name the edited version,
-`2026/10/...-e1793308892421.jpg`, but neither that file nor its edited
-sizes exist on disk or have a row in this plugin's tables. The media
-object is still at revision 1, whose 7 rows are the pre-edit files;
-all are verified and were pulled back intact. With the edited file in
-neither place, its URL cannot serve the image. WordPress kept the pre-edit sizes in
-`_wp_attachment_backup_sizes` (`*-orig`), and no post or meta uses the
-image, so nothing visible broke.
-
-*To find out:* when the edit happened relative to the push and the
-local-copy removal; whether `AttachmentEditedSubscriber` ran (it only
-bumps the revision when `AttachmentFiles::forAttachment()` finds local
-files, so an edit made after retention removed the originals may never
-queue a push); and whether `LocalCopyRemover` can delete current files
-that never got a verified row. The fix should guarantee that an edit
-always produces a pushed, verified revision before any local copy of it
-is removed, and that removal never deletes a file without a verified
-row. Add a test for "edit an offloaded image whose local copy is gone".
-
-*Interim fix for 10304:* Media Library, Edit Image, Restore original
-image (then redo the crop if wanted).
-
 **59. Network deactivation leaves the plugin's cron events on every
 site.** Found 2026-12-10 when the plugin was network-deactivated on
 live: all 6 sites still had `network_media_offload_dispatch_queue`,
@@ -48,25 +22,6 @@ flight. They were deleted by hand with `wp cron event delete` per site.
 (`get_sites()` + `switch_to_blog()`), and have `boot()` schedule them
 on the main site only, so there is one copy to clear. `uninstall.php`
 should clear them on every site too.
-
-**60. Local cleanup deletes files it never verified.**
-`LocalCopyRemover::doRemove()` deletes every file
-`AttachmentFiles::forAttachment()` lists from the attachment's current
-metadata once the media object is offloaded (and backed up, when
-backup is on). It does not check that each file has a verified row at
-the current revision, or that the bytes on disk match that row. Both
-real losses or near-losses came through this path: the reused file
-name on driveonramp (#57, a cleanup of 5707 would have deleted 5710's
-only copy) and, most likely, the edited image in #58 (files listed in
-the metadata, never pushed, now gone). Runs from "remove after
-verified" retention, the backup sweep's queued removal, and "Free
-local disk space".
-
-*To fix:* delete only files that have a `verified` row at the current
-revision, with size and MD5 matching that row; skip and report any
-other file instead of deleting it. This is the checksum check #57
-considered and deferred, now needed. Tests: a file in the metadata
-with no row is kept; a file whose bytes differ from its row is kept.
 
 **61. Uninstall leaves things outside the plugin's own storage.**
 Found 2026-12-10 when all plugin data was removed from live:
@@ -121,7 +76,70 @@ restore. The read-only checks used on live (files present and
 identical per site; every attachment file WordPress expects present on
 disk) belong in it, or in `scripts/`.
 
+**64. After an edit is pushed, the pre-edit files leave the live
+bucket, so "Restore original image" can't work once local copies are
+gone.** Found while fixing #58. `PushAttachmentService::
+cleanupSupersededRevisions()` removes (or, with backup, marks
+`obsolete` and archives) every verified file of an earlier revision
+whose key isn't in the new one. After an edit those are the pre-edit
+original and sizes, which WordPress keeps in
+`_wp_attachment_backup_sizes` for "Restore original image". If the
+site removed local copies, a restore points at files that are now only
+in the backup archive. Before 0.2.4 this didn't show, because the edit
+was never recorded at all (#58).
+
+*To fix:* treat files named in `_wp_attachment_backup_sizes` as still
+in use: keep them in the live bucket (exclude them from superseded
+cleanup) and resolve their URLs from the revision that holds them, so
+a restore is served without a re-push. Test: edit, remove local copy,
+restore, and the restored image loads.
+
 ## Resolved
+
+**58. An image edited in WordPress's image editor was never recorded
+as a new revision.** Found 2026-12-10 while pulling all media back to
+live: gomotify.com attachment 10304 named an edited file
+(`...-e1793308892421.jpg`) that existed nowhere; its rows were the
+pre-edit files at revision 1.
+
+*Cause:* `wp_save_image()` writes the edited file and updates
+`_wp_attached_file` first, then calls `wp_update_attachment_metadata()`.
+`AttachmentEditedSubscriber` runs inside that filter, before the save,
+and asked `AttachmentFiles::forAttachment()` about the stored metadata,
+which still named the pre-edit original. On a "remove after verified"
+site that file was gone, so it saw no local files and returned without
+bumping the revision. The edited files stayed only on the server until
+a cleanup deleted them (#60).
+
+*Fixed (0.2.4):* `forAttachment()` takes the metadata being saved, and
+the subscriber passes it, so an edit is bumped and queued whenever its
+new files are on disk. Tests: `AttachmentFilesTest` (incoming metadata
+used; an unsafe incoming path falls back) and
+`tests/Integration/edit-offloaded-image.php`, which pushes an image,
+removes its local copy, edits it in `wp_save_image()`'s order and checks
+the edit is pushed and verified as revision 2. Against 0.2.3 the same
+test fails exactly as live did (revision 1, no push, files deleted).
+Restoring after an edit is still open as #64.
+
+**60. Local cleanup deleted files it never verified.**
+`LocalCopyRemover` deleted every file the attachment's metadata listed
+once the object was offloaded (and backed up). It never checked that a
+file had a verified row or matched it. This lost #58's edited image
+and would have lost #57's re-uploaded PDF. It covers "remove after
+verified", the backup sweep's queued removal, "Free local disk space"
+and the Media Library bulk action.
+
+*Fixed (0.2.4):* a file is deleted only when the current revision has a
+`verified` row for its path with a checksum, and the file's size and
+MD5 match that row (`LocalCopyRemover::matchesVerifiedCopy()`). Any
+other file is kept; the job still succeeds (retrying can't change it),
+`has_local_copy` stays true if the original was kept, and the record
+notes how many files were kept and to push again. This is the check #57
+considered and deferred. Tests: `LocalCopyRemoverTest` (no row, an
+unverified row, no checksum, a size or MD5 mismatch and an unreadable
+file are all kept) and the integration test above (an unpushed file
+listed in the metadata and a file with changed bytes are kept, the
+verified ones deleted).
 
 **1. Deleting an attachment with a verified remote copy.** Decided: a
 network setting, `delete_remote_on_attachment_delete`, default off, with
@@ -1306,4 +1324,4 @@ verified row before local cleanup deletes it, so a file whose bytes
 changed under a held path is never removed. A scan of all 7,351
 offloaded files on live found only this case's 5 files still on disk
 with a mismatch, and the guard stops new ones being created. Revisit
-if another mismatch turns up. Reopened as #60.
+if another mismatch turns up. Reopened as #60 and fixed in 0.2.4.

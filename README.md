@@ -6,7 +6,7 @@ bucket or share one bucket with the rest of the network.
 
 ## Status
 
-Version 0.2.3. Phases 1 to 8 of
+Version 0.2.4. Phases 1 to 8 of
 [`plan/06-ROADMAP.md`](plan/06-ROADMAP.md) are built. In short:
 
 - Media Library files are pushed to the bucket manually (one at a time
@@ -217,6 +217,17 @@ retroactively, both never touching the bucket copy either way:
   table, but scoped to whatever's selected;
   anything in the selection that isn't offloaded yet or already has no
   local copy is excluded automatically.
+
+Every removal, including the automatic one after "remove after
+verified", deletes a local file only when the bucket holds a verified
+copy of exactly those bytes: same path, size and MD5 as the current
+version's record. Anything else (a file the attachment lists but that
+was never pushed, or one whose bytes changed) stays on the server, and
+the attachment shows "local copy could not be removed" with how many
+files were kept. Push the attachment again, then free its space.
+
+An image edited in WordPress's image editor is pushed as a new version
+even when its original was already removed from the server.
 
 ### Reconciliation and recovery
 

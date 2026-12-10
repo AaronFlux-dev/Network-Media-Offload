@@ -98,5 +98,58 @@ namespace NetworkMediaOffload\Tests\Unit {
                 ],
             ], $files);
         }
+
+        /**
+         * plan/07-OPEN-QUESTIONS.md #58: WordPress's image editor saves the
+         * edited file under a new name before the metadata filter runs, so
+         * the stored metadata still names the pre-edit original, which
+         * retention had already removed.
+         */
+        public function test_metadata_being_saved_is_used_instead_of_the_stored_copy(): void
+        {
+            global $__nmo_test_attachment_metadata;
+            global $__nmo_test_attachment_mime_types;
+            global $__nmo_test_existing_files;
+            global $__nmo_test_file_sizes;
+
+            $base = 'C:/site/app/public/wp-content/uploads/2026/10/';
+            $__nmo_test_attachment_metadata = [
+                77 => [
+                    'file' => '2026/10/head.jpg',
+                    'sizes' => ['thumbnail' => ['file' => 'head-150x150.jpg']],
+                ],
+            ];
+            $__nmo_test_attachment_mime_types = [77 => 'image/jpeg'];
+            $__nmo_test_existing_files = [$base . 'head-e1793308892421.jpg', $base . 'head-e1793308892421-150x150.jpg'];
+            $__nmo_test_file_sizes = [$base . 'head-e1793308892421.jpg' => 500, $base . 'head-e1793308892421-150x150.jpg' => 50];
+
+            $this->assertSame([], AttachmentFiles::forAttachment(77), 'the stored metadata names files that are gone');
+
+            $incoming = [
+                'file' => '2026/10/head-e1793308892421.jpg',
+                'sizes' => ['thumbnail' => ['file' => 'head-e1793308892421-150x150.jpg']],
+            ];
+
+            $this->assertSame(
+                ['2026/10/head-e1793308892421.jpg', '2026/10/head-e1793308892421-150x150.jpg'],
+                array_column(AttachmentFiles::forAttachment(77, $incoming), 'relativeLocalPath')
+            );
+        }
+
+        public function test_unsafe_file_in_incoming_metadata_falls_back_to_the_stored_copy(): void
+        {
+            global $__nmo_test_attachment_metadata;
+            global $__nmo_test_existing_files;
+            global $__nmo_test_file_sizes;
+
+            $__nmo_test_attachment_metadata = [78 => ['file' => '2026/10/safe.jpg']];
+            $__nmo_test_existing_files = ['C:/site/app/public/wp-content/uploads/2026/10/safe.jpg'];
+            $__nmo_test_file_sizes = ['C:/site/app/public/wp-content/uploads/2026/10/safe.jpg' => 10];
+
+            $this->assertSame(
+                ['2026/10/safe.jpg'],
+                array_column(AttachmentFiles::forAttachment(78, ['file' => '../../wp-config.php']), 'relativeLocalPath')
+            );
+        }
     }
 }

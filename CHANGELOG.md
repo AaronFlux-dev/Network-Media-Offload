@@ -7,6 +7,19 @@ logged and when.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-10
+
+### Fixed
+- An image edited in WordPress's image editor after its local copy was
+  removed is now pushed as a new version. Before, the edit was never
+  recorded, so the edited file stayed only on the server until a
+  cleanup deleted it.
+- Freeing local disk space (and the automatic removal after "remove
+  after verified") now deletes a file only when the bucket holds a
+  verified copy with the same size and checksum. Files that were never
+  pushed, or whose bytes changed, are kept and noted on the attachment
+  instead of being deleted.
+
 ## [0.2.3] - 2026-12-04
 
 ### Added
