@@ -15,8 +15,8 @@ attached file and metadata name the edited version,
 `2026/10/...-e1793308892421.jpg`, but neither that file nor its edited
 sizes exist on disk or have a row in this plugin's tables. The media
 object is still at revision 1, whose 7 rows are the pre-edit files;
-all are verified and were pulled back intact. The edited URL returns a
-404 page. WordPress kept the pre-edit sizes in
+all are verified and were pulled back intact. With the edited file in
+neither place, its URL cannot serve the image. WordPress kept the pre-edit sizes in
 `_wp_attachment_backup_sizes` (`*-orig`), and no post or meta uses the
 image, so nothing visible broke.
 
